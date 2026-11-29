@@ -93,7 +93,9 @@ impl Outcome {
             );
         }
         let list = |label: &str, keys: &[String]| -> String {
-            keys.iter().map(|k| format!("\n  {label} {k}")).collect()
+            keys.iter()
+                .map(|k| format!("\n• {label} image '{k}'"))
+                .collect()
         };
         let updated: String = self
             .updated
@@ -103,24 +105,24 @@ impl Outcome {
                     .iter()
                     .map(|c| {
                         format!(
-                            "\n      {} {} -> {}",
+                            "\n    {}: {} → {}",
                             c.system,
                             short(c.old.as_deref()),
                             short(c.new.as_deref())
                         )
                     })
                     .collect();
-                format!("\n  ~ {key}{lines}")
+                format!("\n• Updated image '{key}':{lines}")
             })
             .collect();
         let hashed: String = self
             .hashed
             .iter()
-            .map(|(key, system, hash)| format!("\n  # {key} {system} {hash}"))
+            .map(|(key, system, hash)| format!("\n• Hashed image '{key}' ({system}): {hash}"))
             .collect();
         let current = match self.current {
             0 => String::new(),
-            n => format!("\n  = {n} image(s) already current"),
+            n => format!("\n  {n} image(s) already current"),
         };
         format!(
             "pin-oci: {} {} ({} image(s)){}{}{}{}{}{}",
@@ -131,9 +133,9 @@ impl Outcome {
             },
             self.file.display(),
             self.total,
-            list("+", &self.resolved),
+            list("Added", &self.resolved),
             updated,
-            list("-", &self.pruned),
+            list("Removed", &self.pruned),
             hashed,
             current,
             self.skipped_note
@@ -190,7 +192,7 @@ impl fmt::Display for LockError {
                         write!(f, "\n  - {key}")?;
                     }
                 }
-                write!(f, "\nname one of them with more of its path or its tag")
+                Ok(())
             }
             Self::Resolution(errors) => {
                 write!(
@@ -214,6 +216,16 @@ impl fmt::Display for LockError {
                 }
                 Ok(())
             }
+        }
+    }
+}
+
+impl LockError {
+    /// What to do next, when the message alone does not say.
+    pub(crate) fn hint(&self) -> Option<&'static str> {
+        match self {
+            Self::AmbiguousImages(_) => Some("name one with more of its path, or its tag"),
+            _ => None,
         }
     }
 }
@@ -721,12 +733,12 @@ mod tests {
         assert_eq!(digest(&after, CADDY, "x86_64-linux"), NEW_AMD64);
         assert_eq!(digest(&after, CADDY, "aarch64-linux"), NEW_ARM64);
         let message = out.message();
-        assert!(message.contains(&format!("~ {CADDY}")), "{message}");
-        assert!(message.contains("x86_64-linux sha256:173b26306d71… -> sha256:eeeeeeeeeeee…"));
         assert!(
-            message.contains("= 1 image(s) already current"),
+            message.contains(&format!("• Updated image '{CADDY}':")),
             "{message}"
         );
+        assert!(message.contains("x86_64-linux: sha256:173b26306d71… → sha256:eeeeeeeeeeee…"));
+        assert!(message.contains("1 image(s) already current"), "{message}");
     }
 
     #[test]
@@ -1020,7 +1032,7 @@ mod tests {
         assert_eq!(after.get(SOLO).unwrap().nix_hash("x86_64-linux"), None);
         assert!(out
             .message()
-            .contains(&format!("# {CADDY} x86_64-linux {SRI_A}")));
+            .contains(&format!("• Hashed image '{CADDY}' (x86_64-linux): {SRI_A}")));
     }
 
     #[test]
@@ -1156,8 +1168,11 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before, "byte for byte");
         let message = dry.message();
         assert!(message.contains("dry run, nothing written"), "{message}");
-        assert!(message.contains(&format!("~ {CADDY}")), "{message}");
-        assert!(message.contains("x86_64-linux sha256:173b26306d71… -> sha256:eeeeeeeeeeee…"));
+        assert!(
+            message.contains(&format!("• Updated image '{CADDY}':")),
+            "{message}"
+        );
+        assert!(message.contains("x86_64-linux: sha256:173b26306d71… → sha256:eeeeeeeeeeee…"));
 
         let real = lock(
             &ev,

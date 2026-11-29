@@ -233,8 +233,8 @@ Behaviour worth knowing:
   Name an image by its **canonical key** (the key in `pin-oci.lock`, see
   [Image references](#image-references)): `caddy:2-alpine` is refused, and the error lists
   the declared keys. Nothing is written if any image fails.
-  Add `--dry` to see what would move without writing the lockfile
-  (`pin-oci lock update --dry --flake .#myhost`); images pulled into the store are not hashed in
+  Add `--dry-run` to see what would move without writing the lockfile
+  (`pin-oci lock update --dry-run --flake .#myhost`); images pulled into the store are not hashed in
   that mode, so nothing is downloaded.
 - **Images pulled into the store are downloaded once.** For an image some container pulls
   (`pullImage`), `lock` and `lock update` also record its `nixHash`, which means fetching the image;

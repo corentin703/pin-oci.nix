@@ -5,6 +5,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 
 ## [Unreleased]
 
+### Changed
+- The `lock` report uses the vocabulary of `nix flake update` (`• Added/Updated/Removed/Hashed
+  image '<key>'`, `<system>: <old> → <new>`). `lock update --dry` is now `--dry-run`; `--dry`
+  stays as an alias. A successful `lock` ends with `pin-oci: done in <n>s` on stderr. Errors
+  gain an optional `pin-oci: hint:` line.
+
 ### Added
 - `pin-oci lock update <image>` accepts any part of a declared key that picks exactly one image
   (`caddy`, `library/caddy`, `caddy:2-alpine`). A name that matches several images is an error

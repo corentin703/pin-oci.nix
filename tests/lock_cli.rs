@@ -292,12 +292,12 @@ fn update_follows_a_moved_tag_while_plain_lock_does_not() {
     let out = fx.lock_with(&["update"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(
-        stdout(&out).contains("~ docker.io/library/caddy:2-alpine"),
+        stdout(&out).contains("• Updated image 'docker.io/library/caddy:2-alpine':"),
         "{}",
         stdout(&out)
     );
     assert!(
-        stdout(&out).contains("-> sha256:eeeeeeeeeeee…"),
+        stdout(&out).contains("→ sha256:eeeeeeeeeeee…"),
         "{}",
         stdout(&out)
     );
@@ -541,7 +541,7 @@ fn update_dry_shows_the_moved_digests_and_leaves_the_lockfile_byte_identical() {
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(stdout.contains("dry run, nothing written"), "{stdout}");
     assert!(
-        stdout.contains("sha256:173b26306d71… -> sha256:eeeeeeeeeeee…"),
+        stdout.contains("sha256:173b26306d71… → sha256:eeeeeeeeeeee…"),
         "{stdout}"
     );
     assert_eq!(fs::read(fx.lockfile()).unwrap(), before);
@@ -617,7 +617,7 @@ fn an_existing_lockfile_is_emptied_when_nothing_is_declared_anymore() {
     nix_no_host_uses_pin_oci(&fx);
     let out = fx.bare(&[]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(stdout(&out).contains("- docker.io/library/caddy:2-alpine"));
+    assert!(stdout(&out).contains("• Removed image 'docker.io/library/caddy:2-alpine'"));
     assert!(!fs::read_to_string(fx.lockfile()).unwrap().contains("caddy"));
 }
 
@@ -794,4 +794,62 @@ fn update_refuses_a_name_that_picks_two_images_and_touches_nothing() {
     assert!(err.contains("  - ghcr.io/x/caddy:1"), "{err}");
     assert_eq!(fx.skopeo_calls(), calls, "refused before any registry call");
     assert_eq!(fx.lockfile().exists(), locked);
+}
+
+#[test]
+fn dry_run_is_the_name_of_the_flag_and_dry_stays_an_alias() {
+    let fx = Fixture::new("dry-run-alias");
+    fx.nix("x86_64-linux", &[CADDY]);
+    fx.skopeo();
+    for flag in ["--dry-run", "--dry"] {
+        let out = fx.lock_with(&["update", flag]);
+        assert_eq!(out.status.code(), Some(0), "{flag}: {}", stderr(&out));
+        assert!(stdout(&out).contains("dry run, nothing written"), "{flag}");
+        assert!(!fx.lockfile().exists(), "{flag} writes nothing");
+    }
+}
+
+#[test]
+fn the_duration_goes_to_stderr_never_to_stdout_and_quiet_drops_it() {
+    let fx = Fixture::new("duration");
+    fx.nix("x86_64-linux", &[CADDY]);
+    fx.skopeo();
+    let out = fx.lock_with(&[]);
+    assert!(
+        stderr(&out).contains("pin-oci: done in "),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        !stdout(&out).contains("done in"),
+        "stdout stays deterministic"
+    );
+
+    let quiet = Fixture::new("duration-quiet");
+    quiet.nix("x86_64-linux", &[CADDY]);
+    quiet.skopeo();
+    assert!(!stderr(&quiet.lock_with(&["-q"])).contains("done in"));
+}
+
+#[test]
+fn an_ambiguous_name_comes_with_a_hint_and_every_error_keeps_the_pin_oci_prefix() {
+    let fx = Fixture::new("hint");
+    let ghcr = r#""ghcr.io/x/caddy:1":{"registry":"ghcr.io","repository":"x/caddy","tag":"1"}"#;
+    fx.nix("x86_64-linux", &[CADDY, ghcr]);
+    fx.skopeo();
+    let err = stderr(&fx.lock_with(&["update", "caddy"]));
+    assert!(
+        err.contains("pin-oci: error: 'caddy' matches 2 images:"),
+        "{err}"
+    );
+    assert!(
+        err.contains("pin-oci: hint: name one with more of its path"),
+        "{err}"
+    );
+    for line in err
+        .lines()
+        .filter(|l| l.contains("error") || l.contains("hint"))
+    {
+        assert!(line.starts_with("pin-oci: "), "{line}");
+    }
 }

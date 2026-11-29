@@ -84,7 +84,7 @@ enum LockAction {
         images: Vec<String>,
         /// Show what would change without writing the lockfile; images pulled into the store
         /// are not hashed
-        #[arg(long)]
+        #[arg(long = "dry-run", alias = "dry")]
         dry: bool,
     },
     /// List declared and locked images with their status for the host platform
@@ -137,7 +137,7 @@ fn main() -> ExitCode {
 /// Exit codes: 0 = converted, 1 = `--strict` and something was not converted, 2 = error.
 fn run_convert(file: &Path, name: Option<&str>, output: Option<&Path>, strict: bool) -> ExitCode {
     let fail = |message: String| {
-        eprintln!("pin-oci: error: {message}");
+        print_error(&message, None);
         ExitCode::from(2)
     };
     let yaml = match std::fs::read_to_string(file) {
@@ -189,6 +189,21 @@ fn completions(shell: Shell, out: &mut dyn Write) {
     clap_complete::generate(shell, &mut Cli::command(), "pin-oci", out);
 }
 
+/// `pin-oci: error: <message>`, then `pin-oci: hint: <hint>` when there is a next step. The
+/// prefix is never dropped, so nothing can be taken for an error of `nix` itself.
+fn print_error(message: &dyn std::fmt::Display, hint: Option<&str>) {
+    let word = console::style("error").red().bold().for_stderr();
+    eprintln!("pin-oci: {word}: {message}");
+    if let Some(hint) = hint {
+        eprintln!("pin-oci: hint: {hint}");
+    }
+}
+
+/// `4.2s`: one decimal, so a run is comparable at a glance.
+fn elapsed(duration: std::time::Duration) -> String {
+    format!("{:.1}s", duration.as_secs_f64())
+}
+
 /// The display for this run: bars on a terminal, lines in a pipe, nothing with `--quiet`.
 fn reporter(output: &OutputArgs) -> Box<dyn progress::Reporter> {
     let stderr = std::io::stderr();
@@ -210,16 +225,20 @@ fn run_lock(
     output: &OutputArgs,
 ) -> ExitCode {
     let run = if dry { lock::dry_run } else { lock::lock };
+    let started = std::time::Instant::now();
     let reporter = reporter(output);
     let evaluator = progress::Traced::new(nix::NixCli, &*reporter);
     let runtime = progress::Traced::new(registry::SkopeoCli, &*reporter);
     match run(&evaluator, &runtime, flake, file, refresh, &*reporter) {
         Ok(outcome) => {
             println!("{}", outcome.message());
+            if !output.quiet {
+                eprintln!("pin-oci: done in {}", elapsed(started.elapsed()));
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("pin-oci: error: {e}");
+            print_error(&e, e.hint());
             ExitCode::from(2)
         }
     }
@@ -232,7 +251,7 @@ fn run_list(flake: &str, file: Option<&Path>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("pin-oci: error: {e}");
+            print_error(&e, None);
             ExitCode::from(2)
         }
     }
@@ -249,7 +268,7 @@ fn run_check(flake: &str, file: Option<&Path>) -> ExitCode {
             ExitCode::from(1)
         }
         Err(e) => {
-            eprintln!("pin-oci: error: {e}");
+            print_error(&e, None);
             ExitCode::from(2)
         }
     }
@@ -404,6 +423,26 @@ mod tests {
     #[test]
     fn missing_subcommand_is_rejected() {
         assert!(parse(&[]).is_err());
+    }
+
+    #[test]
+    fn dry_run_is_the_flag_and_dry_an_alias() {
+        for flag in ["--dry-run", "--dry"] {
+            let (_, _, action) = lock_args(&["lock", "update", flag]);
+            assert!(
+                matches!(action, Some(LockAction::Update { dry: true, .. })),
+                "{flag}"
+            );
+        }
+        assert!(parse(&["lock", "list", "--dry-run"]).is_err());
+    }
+
+    #[test]
+    fn durations_have_one_decimal() {
+        use std::time::Duration;
+        assert_eq!(elapsed(Duration::from_millis(4210)), "4.2s");
+        assert_eq!(elapsed(Duration::from_millis(40)), "0.0s");
+        assert_eq!(elapsed(Duration::from_secs(75)), "75.0s");
     }
 
     #[test]
