@@ -4,23 +4,40 @@ mod list;
 mod lock;
 mod lockfile;
 mod nix;
+mod progress;
 mod registry;
 mod render;
 #[cfg(test)]
 mod testutil;
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
 #[derive(Debug, Parser)]
 #[command(name = "pin-oci", version, about)]
 struct Cli {
+    #[command(flatten)]
+    output: OutputArgs,
     #[command(subcommand)]
     command: Command,
+}
+
+/// How much `pin-oci` says on stderr while it works. The report on stdout never changes.
+#[derive(Debug, Args)]
+struct OutputArgs {
+    /// Show no progress
+    #[arg(short, long, global = true, conflicts_with = "verbose")]
+    quiet: bool,
+    /// Also print every `nix` and `skopeo` command as it runs
+    #[arg(short, long, global = true)]
+    verbose: bool,
+    /// When to color the progress
+    #[arg(long, global = true, value_enum, default_value_t = progress::ColorChoice::Auto)]
+    color: progress::ColorChoice,
 }
 
 #[derive(Debug, Subcommand)]
@@ -78,20 +95,27 @@ enum LockAction {
 /// Exit codes: 0 = success (`lock check`: in sync), 1 = `lock check` out of sync or `convert --strict`
 /// with warnings, 2 = error.
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    match cli.command {
         Command::Lock {
             flake,
             file,
             action,
         } => match action {
-            None => run_lock(&flake, file.as_deref(), &lock::Refresh::Missing, false),
+            None => run_lock(
+                &flake,
+                file.as_deref(),
+                &lock::Refresh::Missing,
+                false,
+                &cli.output,
+            ),
             Some(LockAction::Update { images, dry }) => {
                 let refresh = if images.is_empty() {
                     lock::Refresh::All
                 } else {
                     lock::Refresh::Only(images)
                 };
-                run_lock(&flake, file.as_deref(), &refresh, dry)
+                run_lock(&flake, file.as_deref(), &refresh, dry, &cli.output)
             }
             Some(LockAction::List) => run_list(&flake, file.as_deref()),
             Some(LockAction::Check) => run_check(&flake, file.as_deref()),
@@ -164,9 +188,31 @@ fn completions(shell: Shell, out: &mut dyn Write) {
     clap_complete::generate(shell, &mut Cli::command(), "pin-oci", out);
 }
 
-fn run_lock(flake: &str, file: Option<&Path>, refresh: &lock::Refresh, dry: bool) -> ExitCode {
+/// The display for this run: bars on a terminal, lines in a pipe, nothing with `--quiet`.
+fn reporter(output: &OutputArgs) -> Box<dyn progress::Reporter> {
+    let stderr = std::io::stderr();
+    let interactive = stderr.is_terminal() && std::env::var_os("TERM").is_none_or(|t| t != "dumb");
+    let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+    console::set_colors_enabled_stderr(progress::colors(output.color, interactive, no_color));
+    match progress::mode(output.quiet, interactive) {
+        progress::Mode::Quiet => Box::new(progress::Null),
+        progress::Mode::Plain => Box::new(progress::Plain::new(stderr, output.verbose)),
+        progress::Mode::Bars => Box::new(progress::Bars::stderr(output.verbose)),
+    }
+}
+
+fn run_lock(
+    flake: &str,
+    file: Option<&Path>,
+    refresh: &lock::Refresh,
+    dry: bool,
+    output: &OutputArgs,
+) -> ExitCode {
     let run = if dry { lock::dry_run } else { lock::lock };
-    match run(&nix::NixCli, &registry::SkopeoCli, flake, file, refresh) {
+    let reporter = reporter(output);
+    let evaluator = progress::Traced::new(nix::NixCli, &*reporter);
+    let runtime = progress::Traced::new(registry::SkopeoCli, &*reporter);
+    match run(&evaluator, &runtime, flake, file, refresh, &*reporter) {
         Ok(outcome) => {
             println!("{}", outcome.message());
             ExitCode::SUCCESS
@@ -376,5 +422,37 @@ mod tests {
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn display_flags_default_to_a_normal_run_and_are_global() {
+        let cli = parse(&["lock"]).unwrap();
+        assert!(!cli.output.quiet && !cli.output.verbose);
+        assert_eq!(cli.output.color, progress::ColorChoice::Auto);
+
+        for args in [
+            &["lock", "-q"][..],
+            &["lock", "update", "--quiet"],
+            &["lock", "list", "-q"],
+            &["-q", "lock", "check"],
+        ] {
+            assert!(parse(args).unwrap().output.quiet, "{args:?}");
+        }
+        assert!(parse(&["lock", "update", "-v"]).unwrap().output.verbose);
+        for (name, choice) in [
+            ("always", progress::ColorChoice::Always),
+            ("never", progress::ColorChoice::Never),
+            ("auto", progress::ColorChoice::Auto),
+        ] {
+            let cli = parse(&["lock", "--color", name]).unwrap();
+            assert_eq!(cli.output.color, choice);
+        }
+    }
+
+    #[test]
+    fn quiet_and_verbose_conflict_and_color_takes_a_known_value() {
+        assert!(parse(&["lock", "-q", "-v"]).is_err());
+        assert!(parse(&["lock", "--color", "rainbow"]).is_err());
+        assert!(parse(&["lock", "--color"]).is_err());
     }
 }

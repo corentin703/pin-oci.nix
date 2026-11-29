@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::lockfile::{Lockfile, LockfileError};
 use crate::nix::{self, Evaluator, NixError};
+use crate::progress::Null;
 
 const LOCKFILE_NAME: &str = "pin-oci.lock";
 
@@ -83,7 +84,7 @@ pub(crate) fn check(
             .ok_or_else(|| CheckError::NoLockfilePath(flake.to_owned()))?
             .join(LOCKFILE_NAME),
     };
-    let declared = nix::declared(evaluator, flake).map_err(CheckError::Nix)?;
+    let declared = nix::declared(evaluator, &Null, flake).map_err(CheckError::Nix)?;
     let lock = Lockfile::read(&file).map_err(CheckError::Lockfile)?;
     let missing = declared.unlocked(&lock);
     let unhashed = declared.unhashed(&lock);

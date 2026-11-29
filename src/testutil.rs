@@ -5,7 +5,9 @@ use std::collections::HashMap;
 
 use crate::lockfile::PullSpec;
 use crate::nix::{Evaluator, NixError};
+use crate::progress::Reporter;
 use crate::registry::{RegistryError, Runtime};
+use std::sync::Mutex;
 
 pub(crate) fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("pin-oci-{}-{name}", std::process::id()));
@@ -149,5 +151,48 @@ impl Runtime for StubRuntime {
             }),
             None => panic!("unexpected skopeo call: {key}"),
         }
+    }
+}
+
+/// Records every event, in order, as a line of text.
+#[derive(Default)]
+pub(crate) struct Recorder {
+    events: Mutex<Vec<String>>,
+}
+
+impl Recorder {
+    pub(crate) fn events(&self) -> Vec<String> {
+        self.events.lock().unwrap().clone()
+    }
+
+    fn push(&self, event: String) {
+        self.events.lock().unwrap().push(event);
+    }
+}
+
+impl Reporter for Recorder {
+    fn phase(&self, text: &str) {
+        self.push(format!("phase {text}"));
+    }
+    fn detected(&self, keys: &[String], systems: &str) {
+        self.push(format!("detected {systems} {}", keys.join(",")));
+    }
+    fn plan(&self, key: &str, steps: u64) {
+        self.push(format!("plan {key} {steps}"));
+    }
+    fn message(&self, key: &str, text: &str) {
+        self.push(format!("message {key} {text}"));
+    }
+    fn advance(&self, key: &str) {
+        self.push(format!("advance {key}"));
+    }
+    fn finish(&self, key: &str, summary: &str) {
+        self.push(format!("finish {key} {summary}"));
+    }
+    fn fail(&self, key: &str, error: &str) {
+        self.push(format!("fail {key} {error}"));
+    }
+    fn command(&self, line: &str) {
+        self.push(format!("command {line}"));
     }
 }

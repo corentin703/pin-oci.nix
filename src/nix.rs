@@ -7,6 +7,7 @@ use std::process::Command;
 use serde::Deserialize;
 
 use crate::lockfile::Lockfile;
+use crate::progress::Reporter;
 
 /// Never depends on the lockfile; also exercised by the Nix module tests.
 const APPLY: &str = include_str!("apply.nix");
@@ -218,18 +219,25 @@ pub(crate) fn flake_root(flake: &str) -> Option<PathBuf> {
 /// `<flake>#<host>` declares that host. A reference without a host (the default `.`) declares
 /// the union of every `nixosConfigurations` host that has pin-oci enabled. All or nothing:
 /// any host that fails to evaluate fails the whole call.
-pub(crate) fn declared(evaluator: &dyn Evaluator, flake: &str) -> Result<Declared, NixError> {
+pub(crate) fn declared(
+    evaluator: &dyn Evaluator,
+    reporter: &dyn Reporter,
+    flake: &str,
+) -> Result<Declared, NixError> {
     let (base, host) = flake.split_once('#').unwrap_or((flake, ""));
     if !host.is_empty() {
+        reporter.phase(&format!("evaluating host '{host}'"));
         let one: HostDeclared = parse(&evaluator.eval_json(&installable(base, host), APPLY)?)?;
         return Ok(Declared::merge(vec![(host.to_owned(), Some(one))]));
     }
 
+    reporter.phase(&format!("listing the hosts of {base}"));
     let names: Vec<String> =
         parse(&evaluator.eval_json(&format!("{base}#nixosConfigurations"), APPLY_HOST_NAMES)?)?;
     let mut hosts = Vec::new();
     let mut errors = Vec::new();
     for name in names {
+        reporter.phase(&format!("evaluating host '{name}'"));
         match evaluator
             .eval_json(&installable(base, &name), APPLY_OPTIONAL)
             .and_then(|json| parse::<Option<HostDeclared>>(&json))
@@ -247,6 +255,7 @@ pub(crate) fn declared(evaluator: &dyn Evaluator, flake: &str) -> Result<Declare
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::progress::Null;
     use crate::testutil::StubEvaluator;
 
     #[test]
@@ -283,7 +292,7 @@ mod tests {
             r#"{"system":"x86_64-linux","targets":{"docker.io/library/a:1":
                 {"registry":"docker.io","repository":"library/a","tag":"1"}}}"#,
         );
-        let got = declared(&stub, ".#box").unwrap();
+        let got = declared(&stub, &Null, ".#box").unwrap();
         assert_eq!(got.all_systems, set(&["x86_64-linux"]));
         assert_eq!(got.hosts["docker.io/library/a:1"], set(&["box"]));
         assert_eq!(
@@ -312,7 +321,7 @@ mod tests {
         ] {
             let stub = StubEvaluator::ok(bad);
             assert!(
-                matches!(declared(&stub, ".#box"), Err(NixError::Parse(_))),
+                matches!(declared(&stub, &Null, ".#box"), Err(NixError::Parse(_))),
                 "{bad}"
             );
         }
@@ -322,10 +331,13 @@ mod tests {
     fn declared_propagates_evaluator_failure() {
         let stub = StubEvaluator::failing("boom");
         assert!(matches!(
-            declared(&stub, ".#box"),
+            declared(&stub, &Null, ".#box"),
             Err(NixError::Failed { .. })
         ));
-        assert!(matches!(declared(&stub, "."), Err(NixError::Failed { .. })));
+        assert!(matches!(
+            declared(&stub, &Null, "."),
+            Err(NixError::Failed { .. })
+        ));
     }
 
     fn set(items: &[&str]) -> BTreeSet<String> {
@@ -354,7 +366,7 @@ mod tests {
             .route(NAMES, r#"["a","b"]"#)
             .route(A, &host_json("x86_64-linux", &["k1:1", "shared:1"]))
             .route(B, &host_json("aarch64-linux", &["shared:1", "k2:1"]));
-        let got = declared(&stub, ".").unwrap();
+        let got = declared(&stub, &Null, ".").unwrap();
 
         assert_eq!(
             got.targets.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -381,7 +393,7 @@ mod tests {
         let stub = StubEvaluator::routed()
             .route(NAMES, r#"["a"]"#)
             .route(A, &host_json("x86_64-linux", &["k1:1"]));
-        assert!(declared(&stub, ".#").is_ok());
+        assert!(declared(&stub, &Null, ".#").is_ok());
     }
 
     #[test]
@@ -391,7 +403,7 @@ mod tests {
             .route(A, &host_json("x86_64-linux", &["k1:1"]))
             .route(B, "null")
             .route(C, "null");
-        let got = declared(&stub, ".").unwrap();
+        let got = declared(&stub, &Null, ".").unwrap();
         assert_eq!(got.skipped, ["b", "c"]);
         assert_eq!(
             got.skipped_note(),
@@ -403,7 +415,7 @@ mod tests {
     #[test]
     fn no_host_or_no_host_using_pin_oci_declares_nothing_with_a_warning() {
         let none = StubEvaluator::routed().route(NAMES, "[]");
-        let got = declared(&none, ".").unwrap();
+        let got = declared(&none, &Null, ".").unwrap();
         assert!(got.targets.is_empty() && got.all_systems.is_empty());
         assert!(got.skipped_note().contains("warning: no host uses pin-oci"));
 
@@ -411,7 +423,7 @@ mod tests {
             .route(NAMES, r#"["a","b"]"#)
             .route(A, "null")
             .route(B, "null");
-        let got = declared(&unused, ".").unwrap();
+        let got = declared(&unused, &Null, ".").unwrap();
         assert!(got.targets.is_empty());
         let note = got.skipped_note();
         assert!(note.contains("warning: no host uses pin-oci"), "{note}");
@@ -422,7 +434,7 @@ mod tests {
 
         let absent = StubEvaluator::routed().route_failing(NAMES, "does not provide attribute");
         assert!(matches!(
-            declared(&absent, "."),
+            declared(&absent, &Null, "."),
             Err(NixError::Failed { .. })
         ));
     }
@@ -434,7 +446,7 @@ mod tests {
             .route(A, &host_json("x86_64-linux", &["k1:1"]))
             .route_failing(B, "boom b")
             .route_failing(C, "boom c");
-        let err = declared(&stub, ".").unwrap_err();
+        let err = declared(&stub, &Null, ".").unwrap_err();
         let NixError::Hosts(errors) = &err else {
             panic!("{err}")
         };
@@ -447,7 +459,7 @@ mod tests {
     #[test]
     fn a_host_given_explicitly_does_not_list_the_others() {
         let stub = StubEvaluator::routed().route(B, &host_json("x86_64-linux", &["k:1"]));
-        declared(&stub, ".#b").unwrap();
+        declared(&stub, &Null, ".#b").unwrap();
         assert_eq!(stub.calls.borrow().len(), 1);
     }
 
@@ -488,13 +500,16 @@ mod tests {
                 "r/a:1":{"registry":"r","repository":"a","tag":"1"},
                 "r/b:1":{"registry":"r","repository":"b","tag":"1","pullImage":true}}}"##,
         );
-        let got = declared(&stub, ".#box").unwrap();
+        let got = declared(&stub, &Null, ".#box").unwrap();
         assert!(!got.targets["r/a:1"].pull_image);
         assert!(got.targets["r/b:1"].pull_image);
         let bad = StubEvaluator::ok(
             r##"{"system":"x","targets":{"a:1":{"registry":"r","repository":"p","tag":"t","pullImage":"yes"}}}"##,
         );
-        assert!(matches!(declared(&bad, ".#box"), Err(NixError::Parse(_))));
+        assert!(matches!(
+            declared(&bad, &Null, ".#box"),
+            Err(NixError::Parse(_))
+        ));
     }
 
     #[test]

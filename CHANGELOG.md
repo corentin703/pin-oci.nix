@@ -5,6 +5,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 
 ## [Unreleased]
 
+### Added
+- `pin-oci lock` and `lock update` show their progress on stderr: the detected images, then one
+  bar per image (a plain line per image off a terminal). New global flags `-q/--quiet`,
+  `-v/--verbose` (prints each `nix` and `skopeo` command) and `--color auto|always|never`. The
+  stdout report and the lockfile are unchanged.
+
 ## [0.4.0] - 2026-11-27
 
 ### Added

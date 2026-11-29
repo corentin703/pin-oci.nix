@@ -648,3 +648,115 @@ fn an_evaluation_failure_is_still_an_error_when_listing_hosts() {
     assert_eq!(out.status.code(), Some(2));
     assert!(!fx.lockfile().exists());
 }
+
+#[test]
+fn off_a_terminal_progress_is_one_plain_line_per_image_on_stderr() {
+    let fx = Fixture::new("progress-plain");
+    fx.nix("x86_64-linux", &[CADDY, SOLO]);
+    fx.skopeo();
+
+    let out = fx.lock_with(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("2 images detected for 'x86_64-linux'"),
+        "{err}"
+    );
+    assert!(err.contains("  - docker.io/acme/solo:1"), "{err}");
+    assert!(err.contains("✓ docker.io/library/caddy:2-alpine"), "{err}");
+    assert!(err.contains("✓ docker.io/acme/solo:1"), "{err}");
+    assert!(
+        !err.contains('\x1b'),
+        "no escape sequence in a pipe: {err:?}"
+    );
+    assert!(
+        !stdout(&out).contains("detected"),
+        "the report is on stdout alone"
+    );
+}
+
+#[test]
+fn quiet_silences_the_progress_but_not_the_report_nor_the_errors() {
+    let loud = Fixture::new("progress-loud");
+    loud.nix("x86_64-linux", &[CADDY]);
+    loud.skopeo();
+    let shown = loud.lock_with(&[]);
+
+    let fx = Fixture::new("progress-quiet");
+    fx.nix("x86_64-linux", &[CADDY]);
+    fx.skopeo();
+    let out = fx.lock_with(&["-q"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "", "nothing on stderr");
+    // The report names the lockfile path, which differs between the two fixtures.
+    let strip =
+        |out: &Output, fx: &Fixture| stdout(out).replace(&fx.dir.display().to_string(), "DIR");
+    assert_eq!(strip(&out, &fx), strip(&shown, &loud));
+    assert_eq!(
+        fs::read(fx.lockfile()).unwrap(),
+        fs::read(loud.lockfile()).unwrap(),
+        "the display never changes the lockfile"
+    );
+
+    let failing = Fixture::new("progress-quiet-error");
+    failing.nix("x86_64-linux", &[NOPE]);
+    failing.skopeo();
+    let out = failing.lock_with(&["--quiet"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("pin-oci: error:"), "{}", stderr(&out));
+}
+
+#[test]
+fn verbose_prints_every_command_that_runs() {
+    let fx = Fixture::new("progress-verbose");
+    fx.nix("x86_64-linux", &[CADDY]);
+    fx.skopeo();
+    let out = fx.lock_with(&["-v"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("+ nix eval --json"), "{err}");
+    assert!(
+        err.contains("+ skopeo inspect --raw docker://docker.io/library/caddy:2-alpine"),
+        "{err}"
+    );
+
+    let quiet = Fixture::new("progress-not-verbose");
+    quiet.nix("x86_64-linux", &[CADDY]);
+    quiet.skopeo();
+    assert!(!stderr(&quiet.lock_with(&[])).contains("+ skopeo"));
+}
+
+#[test]
+fn quiet_and_verbose_exclude_each_other_and_run_nothing() {
+    let fx = Fixture::new("progress-conflict");
+    fx.nix("x86_64-linux", &[CADDY]);
+    fx.skopeo();
+    let out = fx.lock_with(&["-q", "-v"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert_eq!(fx.skopeo_calls(), 0);
+    assert!(!fx.lockfile().exists());
+}
+
+#[test]
+fn the_display_flags_are_accepted_after_the_subcommand_too() {
+    let fx = Fixture::new("progress-after");
+    fx.nix("x86_64-linux", &[CADDY]);
+    fx.skopeo();
+    fx.lock_with(&[]);
+    let out = fx.lock_with(&["update", "--quiet", "--color", "never"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+}
+
+#[test]
+fn a_failing_image_is_named_with_a_cross_in_the_progress() {
+    let fx = Fixture::new("progress-cross");
+    fx.nix("x86_64-linux", &[CADDY, NOPE]);
+    fx.skopeo();
+    let out = fx.lock_with(&[]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("✗ docker.io/library/nope:1"), "{err}");
+    assert!(err.contains("✓ docker.io/library/caddy:2-alpine"), "{err}");
+    assert!(!fx.lockfile().exists());
+}

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::lockfile::{Lockfile, LockfileError};
 use crate::nix::{self, Evaluator, NixError};
+use crate::progress::Null;
 
 const LOCKFILE_NAME: &str = "pin-oci.lock";
 
@@ -135,7 +136,7 @@ pub(crate) fn list(
             .ok_or_else(|| ListError::NoLockfilePath(flake.to_owned()))?
             .join(LOCKFILE_NAME),
     };
-    let declared = nix::declared(evaluator, flake).map_err(ListError::Nix)?;
+    let declared = nix::declared(evaluator, &Null, flake).map_err(ListError::Nix)?;
     let lock = Lockfile::read(&file).map_err(ListError::Lockfile)?;
 
     let keys: BTreeSet<&str> = declared

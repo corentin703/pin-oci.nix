@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::lockfile::{Image, Lockfile, LockfileError};
 use crate::nix::{self, Evaluator, NixError};
+use crate::progress::Reporter;
 use crate::registry::{self, RegistryError, Runtime};
 
 const LOCKFILE_NAME: &str = "pin-oci.lock";
@@ -212,8 +213,9 @@ pub(crate) fn lock(
     flake: &str,
     file: Option<&Path>,
     refresh: &Refresh,
+    reporter: &dyn Reporter,
 ) -> Result<Outcome, LockError> {
-    run(evaluator, runtime, flake, file, refresh, false)
+    run(evaluator, runtime, flake, file, refresh, false, reporter)
 }
 
 /// Same resolution as `lock`, but the lockfile is never written and no image is fetched to
@@ -224,8 +226,9 @@ pub(crate) fn dry_run(
     flake: &str,
     file: Option<&Path>,
     refresh: &Refresh,
+    reporter: &dyn Reporter,
 ) -> Result<Outcome, LockError> {
-    run(evaluator, runtime, flake, file, refresh, true)
+    run(evaluator, runtime, flake, file, refresh, true, reporter)
 }
 
 fn run(
@@ -235,6 +238,7 @@ fn run(
     file: Option<&Path>,
     refresh: &Refresh,
     dry: bool,
+    reporter: &dyn Reporter,
 ) -> Result<Outcome, LockError> {
     let file = match file {
         Some(file) => file.to_path_buf(),
@@ -242,7 +246,9 @@ fn run(
             .ok_or_else(|| LockError::NoLockfilePath(flake.to_owned()))?
             .join(LOCKFILE_NAME),
     };
-    let declared = nix::declared(evaluator, flake).map_err(LockError::Nix)?;
+    let declared = nix::declared(evaluator, reporter, flake).map_err(LockError::Nix)?;
+    let declared_keys: Vec<String> = declared.targets.keys().cloned().collect();
+    reporter.detected(&declared_keys, &declared.systems_label());
     let mut lockfile = Lockfile::read(&file).map_err(LockError::Lockfile)?;
 
     let missing = declared.unlocked(&lockfile);
@@ -267,7 +273,11 @@ fn run(
     let to_resolve: BTreeSet<String> = missing.iter().cloned().chain(selected).collect();
     let mut resolved = Vec::new();
     let mut errors = Vec::new();
+    for key in &to_resolve {
+        reporter.plan(key, 1);
+    }
     for key in to_resolve {
+        reporter.message(&key, "resolving");
         let target = &declared.targets[&key];
         let result = registry::resolve(runtime, target).and_then(|image| {
             // Every platform a declaring host runs on must be in the index.
@@ -277,13 +287,24 @@ fn run(
             }
         });
         match result {
-            Ok(image) => resolved.push((key, image)),
-            Err(e) => errors.push((key, e)),
+            Ok(image) => {
+                reporter.advance(&key);
+                reporter.message(&key, "resolved");
+                resolved.push((key, image));
+            }
+            Err(e) => {
+                reporter.fail(&key, &e.to_string());
+                errors.push((key, e));
+            }
         }
     }
     if !errors.is_empty() {
+        for (key, _) in &resolved {
+            reporter.finish(key, "resolved");
+        }
         return Err(LockError::Resolution(errors));
     }
+    let resolved_now: BTreeSet<String> = resolved.iter().map(|(key, _)| key.clone()).collect();
 
     let mut resolved_keys = Vec::new();
     let mut updated = Vec::new();
@@ -315,26 +336,48 @@ fn run(
     let mut hashed = Vec::new();
     let mut hash_errors = Vec::new();
     for (key, systems) in &declared.systems {
-        if dry || !declared.targets[key].pull_image {
-            continue;
-        }
         let Some(image) = lockfile.get_mut(key) else {
             continue;
         };
-        for system in systems {
-            if image.nix_hash(system).is_some() {
-                continue;
-            }
+        let pending: Vec<&String> = if dry || !declared.targets[key].pull_image {
+            Vec::new()
+        } else {
+            systems
+                .iter()
+                .filter(|s| image.nix_hash(s).is_none() && image.pull_spec(s).is_some())
+                .collect()
+        };
+        if !pending.is_empty() {
+            reporter.plan(key, pending.len() as u64);
+        }
+        let mut failed = false;
+        for system in pending {
             let Some(spec) = image.pull_spec(system) else {
                 continue;
             };
+            reporter.message(key, &format!("hashing {system}"));
             match runtime.archive_hash(&spec) {
                 Ok(hash) => {
+                    reporter.advance(key);
                     image.set_nix_hash(system, hash.clone());
                     hashed.push((key.clone(), system.clone(), hash));
                 }
-                Err(e) => hash_errors.push((key.clone(), system.clone(), e)),
+                Err(e) => {
+                    reporter.fail(key, &e.to_string());
+                    failed = true;
+                    hash_errors.push((key.clone(), system.clone(), e));
+                }
             }
+        }
+        if !failed && (resolved_now.contains(key) || hashed.iter().any(|(k, ..)| k == key)) {
+            let platforms = image.digests().count();
+            let hashes = hashed.iter().filter(|(k, ..)| k == key).count();
+            let summary = if hashes == 0 {
+                format!("{platforms} platform(s)")
+            } else {
+                format!("{platforms} platform(s), {hashes} hashed")
+            };
+            reporter.finish(key, &summary);
         }
     }
     if !hash_errors.is_empty() {
@@ -364,6 +407,7 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::progress::Null;
     use crate::testutil::{temp_dir, StubEvaluator, StubRuntime};
 
     const INDEX: &str = include_str!("../tests/fixtures/skopeo-index.json");
@@ -412,13 +456,13 @@ mod tests {
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY, SOLO]));
         let rt = runtime();
 
-        let first = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing).unwrap();
+        let first = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
         assert!(first.written && first.resolved == vec![SOLO, CADDY]);
         let content = std::fs::read_to_string(dir.join(LOCKFILE_NAME)).unwrap();
         let calls = rt.calls.borrow().len();
         assert_eq!(calls, 3);
 
-        let second = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing).unwrap();
+        let second = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
         assert!(!second.written && second.resolved.is_empty());
         assert_eq!(
             rt.calls.borrow().len(),
@@ -440,6 +484,7 @@ mod tests {
             &flake(&a),
             None,
             &Refresh::Missing,
+            &Null,
         )
         .unwrap();
         lock(
@@ -448,6 +493,7 @@ mod tests {
             &flake(&b),
             None,
             &Refresh::Missing,
+            &Null,
         )
         .unwrap();
         assert_eq!(
@@ -465,6 +511,7 @@ mod tests {
             &flake(&dir),
             None,
             &Refresh::Missing,
+            &Null,
         )
         .unwrap();
 
@@ -476,6 +523,7 @@ mod tests {
             &flake(&dir),
             None,
             &Refresh::Missing,
+            &Null,
         )
         .unwrap();
         assert!(out.written && out.resolved.is_empty() && out.pruned == vec![SOLO]);
@@ -493,6 +541,7 @@ mod tests {
             &flake(&dir),
             None,
             &Refresh::Missing,
+            &Null,
         )
         .expect_err("solo has no arm64 manifest");
         // Locked for x86_64 only; evaluating on riscv64 must not be considered in sync.
@@ -502,6 +551,7 @@ mod tests {
             &flake(&dir),
             None,
             &Refresh::Missing,
+            &Null,
         )
         .unwrap();
         let rt = runtime();
@@ -511,6 +561,7 @@ mod tests {
             &flake(&dir),
             None,
             &Refresh::Missing,
+            &Null,
         )
         .unwrap_err();
         assert!(matches!(err, LockError::Resolution(_)));
@@ -525,7 +576,15 @@ mod tests {
 
         // Nothing is created when the first run fails...
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY, nope]));
-        let err = lock(&ev, &runtime(), &flake(&dir), None, &Refresh::Missing).unwrap_err();
+        let err = lock(
+            &ev,
+            &runtime(),
+            &flake(&dir),
+            None,
+            &Refresh::Missing,
+            &Null,
+        )
+        .unwrap_err();
         assert!(!path.exists());
         let msg = err.to_string();
         assert!(
@@ -541,10 +600,19 @@ mod tests {
             &flake(&dir),
             None,
             &Refresh::Missing,
+            &Null,
         )
         .unwrap();
         let before = std::fs::read(&path).unwrap();
-        lock(&ev, &runtime(), &flake(&dir), None, &Refresh::Missing).unwrap_err();
+        lock(
+            &ev,
+            &runtime(),
+            &flake(&dir),
+            None,
+            &Refresh::Missing,
+            &Null,
+        )
+        .unwrap_err();
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
@@ -560,7 +628,7 @@ mod tests {
             "denied",
         );
         let LockError::Resolution(errors) =
-            lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing).unwrap_err()
+            lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap_err()
         else {
             panic!("expected a resolution error");
         };
@@ -603,6 +671,7 @@ mod tests {
             &flake(&dir),
             None,
             &Refresh::Missing,
+            &Null,
         )
         .unwrap();
         dir
@@ -613,7 +682,15 @@ mod tests {
         let dir = locked_dir("update-all");
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY, SOLO]));
 
-        let out = lock(&ev, &moved_runtime(), &flake(&dir), None, &Refresh::All).unwrap();
+        let out = lock(
+            &ev,
+            &moved_runtime(),
+            &flake(&dir),
+            None,
+            &Refresh::All,
+            &Null,
+        )
+        .unwrap();
         assert!(out.written && out.resolved.is_empty() && out.pruned.is_empty());
         assert_eq!(out.current, 1, "solo did not move");
         assert_eq!(out.updated.len(), 1);
@@ -652,6 +729,7 @@ mod tests {
             &flake(&dir),
             None,
             &Refresh::Only(vec![CADDY.to_owned()]),
+            &Null,
         )
         .unwrap();
         assert_eq!(out.updated.len(), 1);
@@ -670,7 +748,7 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY, SOLO]));
 
-        let out = lock(&ev, &runtime(), &flake(&dir), None, &Refresh::All).unwrap();
+        let out = lock(&ev, &runtime(), &flake(&dir), None, &Refresh::All, &Null).unwrap();
         assert!(!out.written && out.updated.is_empty());
         assert!(out.message().contains("already up to date"));
         assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -682,7 +760,7 @@ mod tests {
         let rt = moved_runtime();
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY, SOLO]));
 
-        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing).unwrap();
+        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
         assert!(!out.written);
         assert!(rt.calls.borrow().is_empty());
         assert_eq!(digest(&locked(&dir), CADDY, "x86_64-linux"), AMD64);
@@ -703,6 +781,7 @@ mod tests {
             &flake(&dir),
             None,
             &Refresh::Only(vec![CADDY.to_owned(), "caddy:2-alpine".to_owned()]),
+            &Null,
         )
         .unwrap_err();
         let LockError::UnknownImages { unknown, declared } = &err else {
@@ -730,7 +809,7 @@ mod tests {
             .on(&["inspect", "--no-tags", SOLO_REF], SINGLE_INSPECT);
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY, SOLO]));
 
-        let err = lock(&ev, &rt, &flake(&dir), None, &Refresh::All).unwrap_err();
+        let err = lock(&ev, &rt, &flake(&dir), None, &Refresh::All, &Null).unwrap_err();
         assert!(matches!(err, LockError::Resolution(ref e) if e.len() == 1));
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
@@ -742,7 +821,7 @@ mod tests {
         // solo is no longer declared; caddy stays.
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY]));
 
-        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::All).unwrap();
+        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::All, &Null).unwrap();
         assert_eq!(out.pruned, vec![SOLO]);
         assert_eq!(out.updated.len(), 1);
         assert!(!std::fs::read_to_string(dir.join(LOCKFILE_NAME))
@@ -757,19 +836,26 @@ mod tests {
 
         let ev = StubEvaluator::failing("boom");
         assert!(matches!(
-            lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing),
+            lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null),
             Err(LockError::Nix(_))
         ));
 
         std::fs::write(dir.join(LOCKFILE_NAME), "{").unwrap();
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY]));
         assert!(matches!(
-            lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing),
+            lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null),
             Err(LockError::Lockfile(_))
         ));
 
         assert!(matches!(
-            lock(&ev, &rt, "github:owner/repo#box", None, &Refresh::Missing),
+            lock(
+                &ev,
+                &rt,
+                "github:owner/repo#box",
+                None,
+                &Refresh::Missing,
+                &Null
+            ),
             Err(LockError::NoLockfilePath(_))
         ));
         assert!(rt.calls.borrow().is_empty());
@@ -795,7 +881,7 @@ mod tests {
             ("aarch64-linux", &[CADDY]),
         );
 
-        let out = lock(&ev, &runtime(), ".", Some(&file), &Refresh::Missing).unwrap();
+        let out = lock(&ev, &runtime(), ".", Some(&file), &Refresh::Missing, &Null).unwrap();
         assert!(out.written && out.total == 2);
         let content = std::fs::read_to_string(&file).unwrap();
         assert!(content.contains(SOLO) && content.contains(CADDY));
@@ -809,7 +895,7 @@ mod tests {
             .ends_with("\npin-oci: ignored, pin-oci not enabled: off"));
 
         let rt = runtime();
-        let again = lock(&ev, &rt, ".", Some(&file), &Refresh::Missing).unwrap();
+        let again = lock(&ev, &rt, ".", Some(&file), &Refresh::Missing, &Null).unwrap();
         assert!(!again.written && rt.calls.borrow().is_empty());
     }
 
@@ -823,6 +909,7 @@ mod tests {
             ".",
             Some(&file),
             &Refresh::Missing,
+            &Null,
         )
         .unwrap();
 
@@ -832,6 +919,7 @@ mod tests {
             ".",
             Some(&file),
             &Refresh::Missing,
+            &Null,
         )
         .unwrap();
         assert_eq!(out.pruned, vec![SOLO]);
@@ -844,7 +932,7 @@ mod tests {
         let file = dir.join(LOCKFILE_NAME);
         // solo has no arm64 manifest: the aarch64 host cannot be served, nothing is written.
         let ev = hosts(("x86_64-linux", &[CADDY, SOLO]), ("aarch64-linux", &[SOLO]));
-        let err = lock(&ev, &runtime(), ".", Some(&file), &Refresh::Missing).unwrap_err();
+        let err = lock(&ev, &runtime(), ".", Some(&file), &Refresh::Missing, &Null).unwrap_err();
         assert!(matches!(err, LockError::Resolution(_)));
         assert!(!file.exists());
     }
@@ -870,6 +958,7 @@ mod tests {
             ".",
             Some(&file),
             &Refresh::Missing,
+            &Null,
         )
         .unwrap();
         assert_eq!(out.resolved, vec![CADDY]);
@@ -897,7 +986,7 @@ mod tests {
         let ev = StubEvaluator::ok(&declared_pull("x86_64-linux", &[CADDY, SOLO], &[CADDY]));
         let rt = runtime().hashing(CADDY_AMD64, SRI_A);
 
-        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing).unwrap();
+        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
         assert_eq!(
             *rt.hash_calls.borrow(),
             vec![CADDY_AMD64],
@@ -932,12 +1021,13 @@ mod tests {
             &flake(&dir),
             None,
             &Refresh::Missing,
+            &Null,
         )
         .unwrap();
         let before = std::fs::read(dir.join(LOCKFILE_NAME)).unwrap();
 
         let rt = runtime();
-        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing).unwrap();
+        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
         assert!(!out.written);
         assert!(rt.hash_calls.borrow().is_empty() && rt.calls.borrow().is_empty());
         assert_eq!(std::fs::read(dir.join(LOCKFILE_NAME)).unwrap(), before);
@@ -949,7 +1039,7 @@ mod tests {
         let ev = StubEvaluator::ok(&declared_pull("x86_64-linux", &[CADDY, SOLO], &[CADDY]));
         let rt = StubRuntime::new().hashing(CADDY_AMD64, SRI_A);
 
-        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing).unwrap();
+        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
         assert!(out.written && out.resolved.is_empty());
         assert!(rt.calls.borrow().is_empty(), "no registry resolution");
         assert_eq!(
@@ -968,18 +1058,19 @@ mod tests {
             &flake(&dir),
             None,
             &Refresh::Missing,
+            &Null,
         )
         .unwrap();
 
         // Nothing moved: the stored hash survives and nothing is fetched.
         let rt = runtime();
-        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::All).unwrap();
+        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::All, &Null).unwrap();
         assert!(!out.written && rt.hash_calls.borrow().is_empty());
 
         // The tag moved: the old hash is wrong for the new digest.
         let moved = format!("docker.io/library/caddy@{NEW_AMD64}");
         let rt = moved_runtime().hashing(&moved, SRI_B);
-        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::All).unwrap();
+        let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::All, &Null).unwrap();
         assert!(out.written);
         assert_eq!(*rt.hash_calls.borrow(), vec![moved]);
         assert_eq!(
@@ -996,7 +1087,7 @@ mod tests {
         let ev = StubEvaluator::ok(&declared_pull("x86_64-linux", &[CADDY], &[CADDY]));
 
         let rt = runtime().hash_failing(CADDY_AMD64, "skopeo exploded");
-        let err = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing).unwrap_err();
+        let err = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap_err();
         assert!(!path.exists(), "nothing written, not even the digests");
         let msg = err.to_string();
         assert!(
@@ -1005,7 +1096,7 @@ mod tests {
 
         let dir = locked_dir("lock-pull-fail-existing");
         let before = std::fs::read(dir.join(LOCKFILE_NAME)).unwrap();
-        lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing).unwrap_err();
+        lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap_err();
         assert_eq!(std::fs::read(dir.join(LOCKFILE_NAME)).unwrap(), before);
     }
 
@@ -1019,7 +1110,7 @@ mod tests {
         let arm = format!("docker.io/library/caddy@{ARM64}");
         let rt = runtime().hashing(CADDY_AMD64, SRI_A).hashing(&arm, SRI_B);
 
-        lock(&ev, &rt, ".", Some(&file), &Refresh::Missing).unwrap();
+        lock(&ev, &rt, ".", Some(&file), &Refresh::Missing, &Null).unwrap();
         // Host `b` does not pull, but the image is pulled by `a`: the union decides per image,
         // and each platform of a declaring host needs its own hash.
         let after = Lockfile::read(&file).unwrap();
@@ -1040,7 +1131,15 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY, SOLO]));
 
-        let dry = dry_run(&ev, &moved_runtime(), &flake(&dir), None, &Refresh::All).unwrap();
+        let dry = dry_run(
+            &ev,
+            &moved_runtime(),
+            &flake(&dir),
+            None,
+            &Refresh::All,
+            &Null,
+        )
+        .unwrap();
         assert!(!dry.written && dry.dry && dry.changed);
         assert_eq!(std::fs::read(&path).unwrap(), before, "byte for byte");
         let message = dry.message();
@@ -1048,7 +1147,15 @@ mod tests {
         assert!(message.contains(&format!("~ {CADDY}")), "{message}");
         assert!(message.contains("x86_64-linux sha256:173b26306d71… -> sha256:eeeeeeeeeeee…"));
 
-        let real = lock(&ev, &moved_runtime(), &flake(&dir), None, &Refresh::All).unwrap();
+        let real = lock(
+            &ev,
+            &moved_runtime(),
+            &flake(&dir),
+            None,
+            &Refresh::All,
+            &Null,
+        )
+        .unwrap();
         assert_eq!(dry.updated, real.updated, "the same changes, then applied");
         assert_ne!(std::fs::read(&path).unwrap(), before);
     }
@@ -1059,7 +1166,7 @@ mod tests {
         let before = std::fs::read(dir.join(LOCKFILE_NAME)).unwrap();
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY, SOLO]));
 
-        let dry = dry_run(&ev, &runtime(), &flake(&dir), None, &Refresh::All).unwrap();
+        let dry = dry_run(&ev, &runtime(), &flake(&dir), None, &Refresh::All, &Null).unwrap();
         assert!(!dry.changed && !dry.written);
         assert!(dry.message().contains("would stay up to date"));
         assert_eq!(std::fs::read(dir.join(LOCKFILE_NAME)).unwrap(), before);
@@ -1069,14 +1176,22 @@ mod tests {
     fn dry_run_never_creates_the_lockfile_and_still_reports_additions_and_prunes() {
         let dir = temp_dir("dry-create");
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY]));
-        let dry = dry_run(&ev, &runtime(), &flake(&dir), None, &Refresh::Missing).unwrap();
+        let dry = dry_run(
+            &ev,
+            &runtime(),
+            &flake(&dir),
+            None,
+            &Refresh::Missing,
+            &Null,
+        )
+        .unwrap();
         assert!(dry.changed && dry.resolved == vec![CADDY]);
         assert!(!dir.join(LOCKFILE_NAME).exists());
 
         let dir = locked_dir("dry-prune");
         let before = std::fs::read(dir.join(LOCKFILE_NAME)).unwrap();
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY]));
-        let dry = dry_run(&ev, &runtime(), &flake(&dir), None, &Refresh::All).unwrap();
+        let dry = dry_run(&ev, &runtime(), &flake(&dir), None, &Refresh::All, &Null).unwrap();
         assert_eq!(dry.pruned, vec![SOLO]);
         assert_eq!(std::fs::read(dir.join(LOCKFILE_NAME)).unwrap(), before);
     }
@@ -1087,7 +1202,7 @@ mod tests {
         let ev = StubEvaluator::ok(&declared_pull("x86_64-linux", &[CADDY], &[CADDY]));
         // The stub panics on an unexpected `archive_hash`: none must be asked.
         let rt = runtime();
-        let dry = dry_run(&ev, &rt, &flake(&dir), None, &Refresh::Missing).unwrap();
+        let dry = dry_run(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
         assert!(rt.hash_calls.borrow().is_empty() && dry.hashed.is_empty());
         assert!(!dir.join(LOCKFILE_NAME).exists());
     }
@@ -1103,13 +1218,171 @@ mod tests {
             &flake(&dir),
             None,
             &Refresh::Only(vec!["caddy:2-alpine".to_owned()]),
+            &Null,
         )
         .unwrap_err();
         assert!(matches!(err, LockError::UnknownImages { .. }));
 
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &["docker.io/library/nope:1"]));
-        let err = dry_run(&ev, &runtime(), &flake(&dir), None, &Refresh::Missing).unwrap_err();
+        let err = dry_run(
+            &ev,
+            &runtime(),
+            &flake(&dir),
+            None,
+            &Refresh::Missing,
+            &Null,
+        )
+        .unwrap_err();
         assert!(matches!(err, LockError::Resolution(_)));
         assert_eq!(std::fs::read(dir.join(LOCKFILE_NAME)).unwrap(), before);
+    }
+
+    fn recorded(
+        ev: &StubEvaluator,
+        rt: &StubRuntime,
+        dir: &Path,
+        refresh: &Refresh,
+    ) -> (Result<Outcome, LockError>, Vec<String>) {
+        let recorder = crate::testutil::Recorder::default();
+        let result = lock(ev, rt, &flake(dir), None, refresh, &recorder);
+        (result, recorder.events())
+    }
+
+    fn position(events: &[String], event: &str) -> usize {
+        events
+            .iter()
+            .position(|e| e == event)
+            .unwrap_or_else(|| panic!("missing event '{event}' in {events:#?}"))
+    }
+
+    #[test]
+    fn progress_announces_every_declared_image_then_walks_each_one_through_its_bar() {
+        let dir = temp_dir("lock-progress");
+        let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY, SOLO]));
+        let (result, events) = recorded(&ev, &runtime(), &dir, &Refresh::Missing);
+        result.unwrap();
+
+        let detected = position(&events, &format!("detected x86_64-linux {SOLO},{CADDY}"));
+        for key in [CADDY, SOLO] {
+            let plan = position(&events, &format!("plan {key} 1"));
+            let message = position(&events, &format!("message {key} resolving"));
+            let advance = position(&events, &format!("advance {key}"));
+            let finish = events
+                .iter()
+                .position(|e| e.starts_with(&format!("finish {key} ")))
+                .expect("finished");
+            assert!(
+                detected < plan && plan < message && message < advance && advance < finish,
+                "{key}: {events:#?}"
+            );
+        }
+        assert!(
+            events
+                .iter()
+                .take(detected)
+                .all(|e| e.starts_with("phase ")),
+            "only evaluation comes before the list of images: {events:#?}"
+        );
+    }
+
+    #[test]
+    fn an_image_already_locked_gets_no_bar() {
+        let dir = locked_dir("lock-progress-idle");
+        let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY]));
+        let (result, events) = recorded(&ev, &StubRuntime::new(), &dir, &Refresh::Missing);
+        result.unwrap();
+        assert!(
+            events
+                .iter()
+                .all(|e| e.starts_with("phase ") || e.starts_with("detected ")),
+            "{events:#?}"
+        );
+    }
+
+    #[test]
+    fn a_failing_resolution_fails_its_bar_and_still_closes_the_ones_that_succeeded() {
+        let dir = temp_dir("lock-progress-fail");
+        let nope = "docker.io/library/nope:1";
+        let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY, nope]));
+        let (result, events) = recorded(&ev, &runtime(), &dir, &Refresh::Missing);
+        assert!(matches!(result, Err(LockError::Resolution(_))));
+        assert!(events
+            .iter()
+            .any(|e| e.starts_with(&format!("fail {nope} "))));
+        assert!(
+            events
+                .iter()
+                .any(|e| e == &format!("finish {CADDY} resolved")),
+            "no bar is left spinning: {events:#?}"
+        );
+        assert!(!dir.join(LOCKFILE_NAME).exists());
+    }
+
+    #[test]
+    fn hashing_an_image_to_pull_adds_a_step_per_platform_and_names_it() {
+        let dir = temp_dir("lock-progress-hash");
+        let ev = StubEvaluator::ok(&declared_pull("x86_64-linux", &[CADDY], &[CADDY]));
+        let rt = runtime().hashing(CADDY_AMD64, SRI_A);
+        let (result, events) = recorded(&ev, &rt, &dir, &Refresh::Missing);
+        result.unwrap();
+
+        let resolved = position(&events, &format!("advance {CADDY}"));
+        let replan = events
+            .iter()
+            .rposition(|e| e == &format!("plan {CADDY} 1"))
+            .unwrap();
+        let hashing = position(&events, &format!("message {CADDY} hashing x86_64-linux"));
+        let hashed = events
+            .iter()
+            .rposition(|e| e == &format!("advance {CADDY}"))
+            .unwrap();
+        let finish = events
+            .iter()
+            .position(|e| e.starts_with(&format!("finish {CADDY} ")) && e.ends_with("1 hashed"))
+            .expect("the summary counts the hash");
+        assert!(resolved < replan && replan < hashing && hashing < hashed && hashed < finish);
+    }
+
+    #[test]
+    fn a_failing_hash_fails_the_bar_and_never_finishes_it() {
+        let dir = temp_dir("lock-progress-hash-fail");
+        let ev = StubEvaluator::ok(&declared_pull("x86_64-linux", &[CADDY], &[CADDY]));
+        let rt = runtime().hash_failing(CADDY_AMD64, "no space left");
+        let (result, events) = recorded(&ev, &rt, &dir, &Refresh::Missing);
+        assert!(matches!(result, Err(LockError::NixHash(_))));
+        assert!(events
+            .iter()
+            .any(|e| e.starts_with(&format!("fail {CADDY} "))));
+        assert!(!events
+            .iter()
+            .any(|e| e.starts_with(&format!("finish {CADDY} "))));
+    }
+
+    /// The display must never change what is computed, reported or written.
+    #[test]
+    fn the_reporter_changes_neither_the_report_nor_the_lockfile() {
+        let (quiet, shown) = (temp_dir("lock-same-null"), temp_dir("lock-same-rec"));
+        let make = || StubEvaluator::ok(&declared_pull("x86_64-linux", &[CADDY, SOLO], &[CADDY]));
+        let rt = || runtime().hashing(CADDY_AMD64, SRI_A);
+        let a = lock(
+            &make(),
+            &rt(),
+            &flake(&quiet),
+            None,
+            &Refresh::Missing,
+            &Null,
+        )
+        .unwrap();
+        let (b, _) = recorded(&make(), &rt(), &shown, &Refresh::Missing);
+        let b = b.unwrap();
+        let normalise = |text: String, dir: &Path| text.replace(&dir.display().to_string(), "DIR");
+        assert_eq!(
+            normalise(a.message(), &quiet),
+            normalise(b.message(), &shown)
+        );
+        assert_eq!(
+            std::fs::read(quiet.join(LOCKFILE_NAME)).unwrap(),
+            std::fs::read(shown.join(LOCKFILE_NAME)).unwrap()
+        );
     }
 }
