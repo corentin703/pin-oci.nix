@@ -11,6 +11,9 @@ const LOCKFILE_NAME: &str = "pin-oci.lock";
 pub(crate) struct Report {
     file: PathBuf,
     systems: String,
+    system_names: Vec<String>,
+    /// Hosts left out because pin-oci is not enabled on them.
+    ignored: Vec<String>,
     skipped_note: String,
     declared: usize,
     missing: Vec<String>,
@@ -21,6 +24,25 @@ pub(crate) struct Report {
 impl Report {
     pub(crate) fn is_in_sync(&self) -> bool {
         self.missing.is_empty() && self.unhashed.is_empty()
+    }
+
+    /// The same facts as `message`, for scripts. Keys are sorted, so the output is stable.
+    pub(crate) fn json(&self) -> String {
+        let unhashed: Vec<serde_json::Value> = self
+            .unhashed
+            .iter()
+            .map(|(image, system)| serde_json::json!({ "image": image, "system": system }))
+            .collect();
+        serde_json::json!({
+            "file": self.file,
+            "systems": self.system_names,
+            "ignoredHosts": self.ignored,
+            "declared": self.declared,
+            "inSync": self.is_in_sync(),
+            "missing": self.missing,
+            "unhashed": unhashed,
+        })
+        .to_string()
     }
 
     pub(crate) fn message(&self) -> String {
@@ -91,6 +113,8 @@ pub(crate) fn check(
     Ok(Report {
         file,
         systems: declared.systems_label(),
+        system_names: declared.all_systems.iter().cloned().collect(),
+        ignored: declared.skipped.clone(),
         skipped_note: declared.skipped_note(),
         declared: declared.targets.len(),
         missing,
@@ -282,5 +306,34 @@ mod tests {
                 .unwrap()
                 .is_in_sync()
         );
+    }
+
+    #[test]
+    fn json_carries_the_facts_of_the_message_with_sorted_keys() {
+        let dir = temp_dir("check-json");
+        let stub = StubEvaluator::ok(&declared_json(&[KEY]));
+        let report = check(&stub, &format!("{}#box", dir.display()), None).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&report.json()).unwrap();
+        assert_eq!(json["inSync"], false);
+        assert_eq!(json["declared"], 1);
+        assert_eq!(json["missing"], serde_json::json!([KEY]));
+        assert_eq!(json["systems"], serde_json::json!(["x86_64-linux"]));
+        assert_eq!(json["unhashed"], serde_json::json!([]));
+        assert_eq!(json["ignoredHosts"], serde_json::json!([]));
+        assert!(json["file"].as_str().unwrap().ends_with(LOCKFILE_NAME));
+        // Deterministic: the same inputs give the same bytes, keys in order.
+        assert_eq!(report.json(), report.json());
+        assert!(report.json().starts_with(r#"{"declared":1,"file":"#));
+    }
+
+    #[test]
+    fn json_of_a_report_in_sync_says_so() {
+        let dir = temp_dir("check-json-sync");
+        std::fs::write(dir.join(LOCKFILE_NAME), lock_json("x86_64-linux")).unwrap();
+        let stub = StubEvaluator::ok(&declared_json(&[KEY]));
+        let report = check(&stub, &format!("{}#box", dir.display()), None).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&report.json()).unwrap();
+        assert_eq!(json["inSync"], true);
+        assert_eq!(json["missing"], serde_json::json!([]));
     }
 }

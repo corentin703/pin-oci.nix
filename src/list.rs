@@ -46,11 +46,41 @@ pub(crate) struct Entry {
 pub(crate) struct Listing {
     file: PathBuf,
     systems: String,
+    system_names: Vec<String>,
+    ignored: Vec<String>,
     skipped_note: String,
     entries: Vec<Entry>,
 }
 
 impl Listing {
+    /// The same facts as `message`, for scripts. Keys are sorted, so the output is stable.
+    pub(crate) fn json(&self) -> String {
+        let images: Vec<serde_json::Value> = self
+            .entries
+            .iter()
+            .map(|e| {
+                let digests: std::collections::BTreeMap<&str, &str> = e
+                    .digests
+                    .iter()
+                    .map(|(system, digest)| (system.as_str(), digest.as_str()))
+                    .collect();
+                serde_json::json!({
+                    "image": e.key,
+                    "status": e.status.label(),
+                    "hosts": e.hosts,
+                    "digests": digests,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "file": self.file,
+            "systems": self.system_names,
+            "ignoredHosts": self.ignored,
+            "images": images,
+        })
+        .to_string()
+    }
+
     pub(crate) fn message(&self) -> String {
         if self.entries.is_empty() {
             return format!(
@@ -190,6 +220,8 @@ pub(crate) fn list(
     Ok(Listing {
         file,
         systems: declared.systems_label(),
+        system_names: declared.all_systems.iter().cloned().collect(),
+        ignored: declared.skipped.clone(),
         skipped_note: declared.skipped_note(),
         entries,
     })
@@ -475,5 +507,41 @@ mod tests {
         std::fs::write(dir.join(LOCKFILE_NAME), hashed).unwrap();
         let listing = list(&ev, &flake(&dir), None).unwrap();
         assert_eq!(statuses(&listing), [(CADDY, &Status::Locked)]);
+    }
+
+    #[test]
+    fn json_lists_every_image_with_status_hosts_and_digests_by_system() {
+        let dir = temp_dir("list-json");
+        std::fs::write(
+            dir.join(LOCKFILE_NAME),
+            lock_json(&[(CADDY, "x86_64-linux", HEX)]),
+        )
+        .unwrap();
+        let ev = StubEvaluator::ok(&declared_json(&[CADDY, SOLO]));
+        let listing = list(&ev, &flake(&dir), None).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&listing.json()).unwrap();
+        assert_eq!(json["systems"], serde_json::json!(["x86_64-linux"]));
+        let images = json["images"].as_array().unwrap();
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0]["image"], SOLO);
+        assert_eq!(images[0]["status"], "missing");
+        assert_eq!(images[0]["digests"], serde_json::json!({}));
+        assert_eq!(images[1]["image"], CADDY);
+        assert_eq!(images[1]["status"], "locked");
+        assert_eq!(images[1]["hosts"], serde_json::json!(["box"]));
+        assert_eq!(
+            images[1]["digests"]["x86_64-linux"],
+            format!("sha256:{HEX}")
+        );
+        assert_eq!(listing.json(), listing.json(), "deterministic");
+    }
+
+    #[test]
+    fn json_of_nothing_declared_or_locked_is_an_empty_list() {
+        let dir = temp_dir("list-json-empty");
+        let ev = StubEvaluator::ok(&declared_json(&[]));
+        let json: serde_json::Value =
+            serde_json::from_str(&list(&ev, &flake(&dir), None).unwrap().json()).unwrap();
+        assert_eq!(json["images"], serde_json::json!([]));
     }
 }

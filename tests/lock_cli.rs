@@ -853,3 +853,61 @@ fn an_ambiguous_name_comes_with_a_hint_and_every_error_keeps_the_pin_oci_prefix(
         assert!(line.starts_with("pin-oci: "), "{line}");
     }
 }
+
+#[test]
+fn list_json_is_valid_stable_and_carries_the_digests() {
+    let fx = Fixture::new("list-json");
+    fx.nix("x86_64-linux", &[CADDY, SOLO]);
+    fx.skopeo();
+    fx.lock_with(&[]);
+
+    let out = fx.lock_with(&["list", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    let images = json["images"].as_array().unwrap();
+    assert_eq!(images.len(), 2);
+    let caddy = images
+        .iter()
+        .find(|i| i["image"] == "docker.io/library/caddy:2-alpine")
+        .unwrap();
+    assert_eq!(caddy["status"], "locked");
+    assert_eq!(caddy["digests"]["x86_64-linux"], AMD64);
+    assert_eq!(stderr(&out), "", "no progress, no noise");
+    assert_eq!(stdout(&fx.lock_with(&["list", "--json"])), stdout(&out));
+}
+
+#[test]
+fn check_json_reports_on_stdout_and_keeps_the_exit_code() {
+    let fx = Fixture::new("check-json");
+    fx.nix("x86_64-linux", &[CADDY]);
+    fx.skopeo();
+
+    let out = fx.lock_with(&["check", "--json"]);
+    assert_eq!(out.status.code(), Some(1), "out of sync: {}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(json["inSync"], false);
+    assert_eq!(
+        json["missing"],
+        serde_json::json!(["docker.io/library/caddy:2-alpine"])
+    );
+    assert_eq!(stderr(&out), "", "the report is on stdout alone");
+
+    fx.lock_with(&[]);
+    let out = fx.lock_with(&["check", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let json: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(json["inSync"], true);
+}
+
+#[test]
+fn json_does_not_hide_an_error_which_stays_on_stderr_with_exit_2() {
+    let fx = Fixture::new("json-error");
+    fx.executable("nix", "echo boom >&2; exit 1");
+    fx.skopeo();
+    for sub in ["list", "check"] {
+        let out = fx.lock_with(&[sub, "--json"]);
+        assert_eq!(out.status.code(), Some(2), "{sub}");
+        assert_eq!(stdout(&out), "", "{sub}: nothing to parse on stdout");
+        assert!(stderr(&out).contains("pin-oci: error:"), "{sub}");
+    }
+}

@@ -200,7 +200,7 @@ From the flake root, resolve every image and write `pin-oci.lock`:
 ```console
 $ pin-oci lock --flake .#myhost
 pin-oci: wrote ./pin-oci.lock (1 image(s))
-  + docker.io/library/caddy:2-alpine
+• Added image 'docker.io/library/caddy:2-alpine'
 $ git add pin-oci.lock
 ```
 
@@ -225,14 +225,16 @@ Behaviour worth knowing:
   $ pin-oci lock update --flake .#myhost                                   # every image
   $ pin-oci lock update --flake .#myhost docker.io/library/caddy:2-alpine  # one image
   pin-oci: wrote ./pin-oci.lock (2 image(s))
-    ~ docker.io/library/caddy:2-alpine
-        x86_64-linux sha256:173b26306d71… -> sha256:eeeeeeeeeeee…
-    = 1 image(s) already current
+• Updated image 'docker.io/library/caddy:2-alpine':
+    x86_64-linux: sha256:173b26306d71… → sha256:eeeeeeeeeeee…
+  1 image(s) already current
   ```
 
   Name an image by its **canonical key** (the key in `pin-oci.lock`, see
-  [Image references](#image-references)): `caddy:2-alpine` is refused, and the error lists
-  the declared keys. Nothing is written if any image fails.
+  [Image references](#image-references)) or by any part of it that picks exactly one declared
+  image: `caddy`, `library/caddy` or `caddy:2-alpine`. A name that matches several images
+  (`caddy` when you also use `ghcr.io/x/caddy:1`) is refused and the error lists them; so is a
+  name that matches none. Nothing is written if any image fails.
   Add `--dry-run` to see what would move without writing the lockfile
   (`pin-oci lock update --dry-run --flake .#myhost`); images pulled into the store are not hashed in
   that mode, so nothing is downloaded.

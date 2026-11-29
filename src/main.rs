@@ -88,9 +88,17 @@ enum LockAction {
         dry: bool,
     },
     /// List declared and locked images with their status for the host platform
-    List,
+    List {
+        /// Print JSON instead of the table
+        #[arg(long)]
+        json: bool,
+    },
     /// Only check that every declared image is in the lockfile; change nothing
-    Check,
+    Check {
+        /// Print JSON on stdout, in sync or not (the exit code is the same)
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Exit codes: 0 = success (`lock check`: in sync), 1 = `lock check` out of sync or `convert --strict`
@@ -118,8 +126,8 @@ fn main() -> ExitCode {
                 };
                 run_lock(&flake, file.as_deref(), &refresh, dry, &cli.output)
             }
-            Some(LockAction::List) => run_list(&flake, file.as_deref()),
-            Some(LockAction::Check) => run_check(&flake, file.as_deref()),
+            Some(LockAction::List { json }) => run_list(&flake, file.as_deref(), json),
+            Some(LockAction::Check { json }) => run_check(&flake, file.as_deref(), json),
         },
         Command::Convert {
             file,
@@ -244,10 +252,17 @@ fn run_lock(
     }
 }
 
-fn run_list(flake: &str, file: Option<&Path>) -> ExitCode {
+fn run_list(flake: &str, file: Option<&Path>, json: bool) -> ExitCode {
     match list::list(&nix::NixCli, flake, file) {
         Ok(listing) => {
-            println!("{}", listing.message());
+            println!(
+                "{}",
+                if json {
+                    listing.json()
+                } else {
+                    listing.message()
+                }
+            );
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -257,8 +272,16 @@ fn run_list(flake: &str, file: Option<&Path>) -> ExitCode {
     }
 }
 
-fn run_check(flake: &str, file: Option<&Path>) -> ExitCode {
+fn run_check(flake: &str, file: Option<&Path>, json: bool) -> ExitCode {
     match check::check(&nix::NixCli, flake, file) {
+        Ok(report) if json => {
+            println!("{}", report.json());
+            if report.is_in_sync() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
         Ok(report) if report.is_in_sync() => {
             println!("{}", report.message());
             ExitCode::SUCCESS
@@ -342,9 +365,9 @@ mod tests {
     #[test]
     fn list_and_check_are_subcommands_that_take_no_image() {
         let (_, _, action) = lock_args(&["lock", "list"]);
-        assert!(matches!(action, Some(LockAction::List)));
+        assert!(matches!(action, Some(LockAction::List { .. })));
         let (_, _, action) = lock_args(&["lock", "check"]);
-        assert!(matches!(action, Some(LockAction::Check)));
+        assert!(matches!(action, Some(LockAction::Check { .. })));
 
         assert!(parse(&["lock", "list", "docker.io/library/caddy:2-alpine"]).is_err());
         assert!(parse(&["lock", "check", "docker.io/library/caddy:2-alpine"]).is_err());
@@ -443,6 +466,21 @@ mod tests {
         assert_eq!(elapsed(Duration::from_millis(4210)), "4.2s");
         assert_eq!(elapsed(Duration::from_millis(40)), "0.0s");
         assert_eq!(elapsed(Duration::from_secs(75)), "75.0s");
+    }
+
+    #[test]
+    fn json_belongs_to_list_and_check_alone() {
+        for sub in ["list", "check"] {
+            assert!(parse(&["lock", sub, "--json"]).is_ok(), "{sub}");
+            assert!(parse(&["lock", sub]).is_ok(), "{sub}");
+        }
+        for args in [
+            &["lock", "--json"][..],
+            &["lock", "update", "--json"],
+            &["convert", "x.yml", "--json"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

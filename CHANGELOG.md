@@ -12,6 +12,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
   gain an optional `pin-oci: hint:` line.
 
 ### Added
+- `pin-oci lock list --json` and `lock check --json` print a machine-readable report on stdout
+  (sorted keys, same exit codes), for scripts and CI.
 - `pin-oci lock update <image>` accepts any part of a declared key that picks exactly one image
   (`caddy`, `library/caddy`, `caddy:2-alpine`). A name that matches several images is an error
   that lists them. No normalization: the comparison is against the declared keys.
