@@ -911,3 +911,99 @@ fn json_does_not_hide_an_error_which_stays_on_stderr_with_exit_2() {
         assert!(stderr(&out).contains("pin-oci: error:"), "{sub}");
     }
 }
+
+impl Fixture {
+    /// What the shell would offer for the last word of `words`, as `COMPLETE=bash` answers it.
+    fn complete(&self, words: &[&str]) -> Vec<String> {
+        let out = common::output(
+            Command::new(env!("CARGO_BIN_EXE_pin-oci"))
+                .arg("--")
+                .args(words)
+                .env("COMPLETE", "bash")
+                .env("_CLAP_IFS", "\n")
+                .env("_CLAP_COMPLETE_INDEX", (words.len() - 1).to_string())
+                .env("PATH", "")
+                .current_dir(&self.dir),
+        );
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        stdout(&out).lines().map(str::to_owned).collect()
+    }
+}
+
+#[test]
+fn tab_completes_image_names_from_the_lockfile_without_touching_nix_or_skopeo() {
+    let fx = Fixture::new("complete");
+    fx.nix("x86_64-linux", &[CADDY, SOLO]);
+    fx.skopeo();
+    assert_eq!(fx.run("lock").status.code(), Some(0));
+    let flake = format!("{}#box", fx.dir.join("flake").display());
+    let (calls, before) = (fx.skopeo_calls(), fs::read(fx.lockfile()).unwrap());
+
+    // PATH is empty: completing runs neither `nix` nor `skopeo`.
+    let offered = fx.complete(&["pin-oci", "lock", "update", "--flake", &flake, "ca"]);
+    assert!(offered.contains(&"caddy".to_owned()), "{offered:?}");
+    assert!(
+        offered.contains(&"caddy:2-alpine".to_owned()),
+        "{offered:?}"
+    );
+    assert!(offered.iter().all(|n| n.starts_with("ca")), "{offered:?}");
+
+    let all = fx.complete(&["pin-oci", "lock", "update", "--flake", &flake, ""]);
+    assert!(all.contains(&"docker.io/acme/solo:1".to_owned()), "{all:?}");
+    assert!(all.contains(&"solo".to_owned()), "{all:?}");
+
+    assert_eq!(fx.skopeo_calls(), calls);
+    assert_eq!(fs::read(fx.lockfile()).unwrap(), before, "read-only");
+}
+
+#[test]
+fn tab_offers_nothing_for_a_missing_lockfile_or_a_name_that_would_be_ambiguous() {
+    let fx = Fixture::new("complete-none");
+    let flake = format!("{}#box", fx.dir.join("flake").display());
+    assert_eq!(
+        fx.complete(&["pin-oci", "lock", "update", "--flake", &flake, "ca"]),
+        Vec::<String>::new(),
+        "no lockfile, no candidate, no error"
+    );
+
+    // The fake skopeo serves the caddy index for any `.../library/caddy:*`.
+    let ghcr = r#""ghcr.io/other/library/caddy:1":{"registry":"ghcr.io","repository":"other/library/caddy","tag":"1"}"#;
+    fx.nix("x86_64-linux", &[CADDY, ghcr]);
+    fx.skopeo();
+    assert_eq!(fx.run("lock").status.code(), Some(0));
+    let offered = fx.complete(&["pin-oci", "lock", "update", "--flake", &flake, "ca"]);
+    assert!(!offered.contains(&"caddy".to_owned()), "{offered:?}");
+    assert!(
+        offered.contains(&"caddy:2-alpine".to_owned()),
+        "{offered:?}"
+    );
+    assert!(offered.contains(&"caddy:1".to_owned()), "{offered:?}");
+}
+
+#[test]
+fn tab_still_completes_subcommands_and_flags() {
+    let fx = Fixture::new("complete-cli");
+    let offered = fx.complete(&["pin-oci", "lock", "up"]);
+    assert!(offered.contains(&"update".to_owned()), "{offered:?}");
+    let flags = fx.complete(&["pin-oci", "lock", "update", "--dry"]);
+    assert!(flags.iter().any(|f| f.starts_with("--dry")), "{flags:?}");
+}
+
+#[test]
+fn the_registration_script_calls_back_into_the_binary_and_a_plain_run_is_unaffected() {
+    let out = common::output(
+        Command::new(env!("CARGO_BIN_EXE_pin-oci"))
+            .env("COMPLETE", "bash")
+            .env("PATH", ""),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let script = stdout(&out);
+    assert!(
+        script.contains("COMPLETE") && script.contains("pin-oci"),
+        "{script}"
+    );
+
+    // Without COMPLETE the binary behaves as before: a missing subcommand is a usage error.
+    let out = common::output(Command::new(env!("CARGO_BIN_EXE_pin-oci")).env("PATH", ""));
+    assert_eq!(out.status.code(), Some(2));
+}

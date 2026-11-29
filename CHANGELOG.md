@@ -16,6 +16,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
   gain an optional `pin-oci: hint:` line.
 
 ### Added
+- Dynamic completion, opt-in: `source <(COMPLETE=bash pin-oci)`. `lock update <TAB>` offers the
+  image names of `pin-oci.lock` that designate exactly one image. The static
+  `pin-oci completions <shell>` scripts are unchanged.
 - `pin-oci lock list --json` and `lock check --json` print a machine-readable report on stdout
   (sorted keys, same exit codes), for scripts and CI.
 - `pin-oci lock update <image>` accepts any part of a declared key that picks exactly one image

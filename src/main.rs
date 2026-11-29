@@ -1,4 +1,5 @@
 mod check;
+mod complete;
 mod convert;
 mod list;
 mod lock;
@@ -80,7 +81,10 @@ enum LockAction {
     /// Re-resolve locked images to the latest digest of their tag (default: all)
     Update {
         /// Canonical keys of the images to refresh, as in pin-oci.lock
-        #[arg(value_name = "IMAGE")]
+        #[arg(
+            value_name = "IMAGE",
+            add = clap_complete::engine::ArgValueCompleter::new(complete::images)
+        )]
         images: Vec<String>,
         /// Show what would change without writing the lockfile; images pulled into the store
         /// are not hashed
@@ -104,6 +108,8 @@ enum LockAction {
 /// Exit codes: 0 = success (`lock check`: in sync), 1 = `lock check` out of sync or `convert --strict`
 /// with warnings, 2 = error.
 fn main() -> ExitCode {
+    // `COMPLETE=<shell> pin-oci` answers a Tab from the shell and exits; otherwise it is a no-op.
+    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
     let cli = Cli::parse();
     match cli.command {
         Command::Lock {

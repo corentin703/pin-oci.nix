@@ -99,6 +99,18 @@ $ pin-oci completions bash   # also zsh, fish, elvish, powershell
 $ source <(pin-oci completions bash)
 ```
 
+To also complete image names for `lock update` (read from `pin-oci.lock`), load the dynamic
+completion instead, at shell startup (bash shown; also zsh, fish, elvish, powershell):
+
+```console
+$ source <(COMPLETE=bash pin-oci)
+$ pin-oci lock update ca<TAB>        # caddy, caddy:2-alpine, ...
+```
+
+Only names that designate exactly one locked image are offered, so a Tab never ends in an
+ambiguity error. It needs `pin-oci` on the `PATH` and relies on an unstable `clap_complete` API:
+source it at startup rather than saving the script.
+
 #### Binary cache (optional)
 
 CI builds `pin-oci` and pushes it to a public [Cachix](https://pin-oci.cachix.org) cache.
