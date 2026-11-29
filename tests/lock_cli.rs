@@ -339,13 +339,10 @@ fn update_with_an_unknown_key_exits_2_without_calling_skopeo() {
     assert_eq!(fx.run("lock").status.code(), Some(0));
     let (before, calls) = (fs::read(fx.lockfile()).unwrap(), fx.skopeo_calls());
 
-    let out = fx.lock_with(&["update", "caddy:2-alpine"]);
+    let out = fx.lock_with(&["update", "nope:1"]);
     assert_eq!(out.status.code(), Some(2));
     let err = stderr(&out);
-    assert!(
-        err.contains("not a declared image: caddy:2-alpine"),
-        "{err}"
-    );
+    assert!(err.contains("not a declared image: nope:1"), "{err}");
     assert!(
         err.contains("  - docker.io/library/caddy:2-alpine"),
         "{err}"
@@ -759,4 +756,42 @@ fn a_failing_image_is_named_with_a_cross_in_the_progress() {
     assert!(err.contains("✗ docker.io/library/nope:1"), "{err}");
     assert!(err.contains("✓ docker.io/library/caddy:2-alpine"), "{err}");
     assert!(!fx.lockfile().exists());
+}
+
+#[test]
+fn update_accepts_a_name_that_picks_one_declared_image() {
+    let fx = Fixture::new("update-short-name");
+    fx.nix("x86_64-linux", &[CADDY, SOLO]);
+    fx.skopeo();
+    assert_eq!(fx.run("lock").status.code(), Some(0));
+    let calls = fx.skopeo_calls();
+
+    for name in ["caddy", "library/caddy:2-alpine", "docker.io/library/caddy"] {
+        let out = fx.lock_with(&["update", name]);
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", stderr(&out));
+        assert!(stdout(&out).contains("already up to date"), "{name}");
+    }
+    // Only caddy was looked up: one `inspect --raw` per run.
+    assert_eq!(fx.skopeo_calls(), calls + 3);
+}
+
+#[test]
+fn update_refuses_a_name_that_picks_two_images_and_touches_nothing() {
+    let fx = Fixture::new("update-ambiguous");
+    let ghcr = r#""ghcr.io/x/caddy:1":{"registry":"ghcr.io","repository":"x/caddy","tag":"1"}"#;
+    fx.nix("x86_64-linux", &[CADDY, ghcr]);
+    fx.skopeo();
+    let (calls, locked) = (fx.skopeo_calls(), fx.lockfile().exists());
+
+    let out = fx.lock_with(&["update", "caddy"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("'caddy' matches 2 images:"), "{err}");
+    assert!(
+        err.contains("  - docker.io/library/caddy:2-alpine"),
+        "{err}"
+    );
+    assert!(err.contains("  - ghcr.io/x/caddy:1"), "{err}");
+    assert_eq!(fx.skopeo_calls(), calls, "refused before any registry call");
+    assert_eq!(fx.lockfile().exists(), locked);
 }

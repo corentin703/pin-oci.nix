@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 ## [Unreleased]
 
 ### Added
+- `pin-oci lock update <image>` accepts any part of a declared key that picks exactly one image
+  (`caddy`, `library/caddy`, `caddy:2-alpine`). A name that matches several images is an error
+  that lists them. No normalization: the comparison is against the declared keys.
 - `pin-oci lock` and `lock update` show their progress on stderr: the detected images, then one
   bar per image (a plain line per image off a terminal). New global flags `-q/--quiet`,
   `-v/--verbose` (prints each `nix` and `skopeo` command) and `--color auto|always|never`. The

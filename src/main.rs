@@ -7,6 +7,7 @@ mod nix;
 mod progress;
 mod registry;
 mod render;
+mod select;
 #[cfg(test)]
 mod testutil;
 

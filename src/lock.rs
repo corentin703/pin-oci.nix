@@ -6,6 +6,7 @@ use crate::lockfile::{Image, Lockfile, LockfileError};
 use crate::nix::{self, Evaluator, NixError};
 use crate::progress::Reporter;
 use crate::registry::{self, RegistryError, Runtime};
+use crate::select::{self, Selection};
 
 const LOCKFILE_NAME: &str = "pin-oci.lock";
 
@@ -145,11 +146,14 @@ pub(crate) enum LockError {
     Nix(NixError),
     Lockfile(LockfileError),
     NoLockfilePath(String),
-    /// Keys given to `lock update` that no declared image has. Nothing was resolved.
+    /// Names given to `lock update` that match no declared image. Nothing was resolved.
     UnknownImages {
         unknown: Vec<String>,
         declared: Vec<String>,
     },
+    /// Names given to `lock update` that match several declared images, with the candidates.
+    /// Nothing was resolved.
+    AmbiguousImages(Vec<(String, Vec<String>)>),
     /// Every image that failed to resolve, in key order. Nothing was written.
     Resolution(Vec<(String, RegistryError)>),
     /// Every `(image, system)` whose archive hash could not be computed. Nothing was written.
@@ -175,6 +179,18 @@ impl fmt::Display for LockError {
                     }
                 }
                 Ok(())
+            }
+            Self::AmbiguousImages(names) => {
+                for (i, (name, candidates)) in names.iter().enumerate() {
+                    if i > 0 {
+                        writeln!(f)?;
+                    }
+                    write!(f, "'{name}' matches {} images:", candidates.len())?;
+                    for key in candidates {
+                        write!(f, "\n  - {key}")?;
+                    }
+                }
+                write!(f, "\nname one of them with more of its path or its tag")
             }
             Self::Resolution(errors) => {
                 write!(
@@ -255,19 +271,15 @@ fn run(
     let selected: BTreeSet<String> = match refresh {
         Refresh::Missing => BTreeSet::new(),
         Refresh::All => declared.targets.keys().cloned().collect(),
-        Refresh::Only(keys) => {
-            let unknown: Vec<String> = keys
-                .iter()
-                .filter(|key| !declared.targets.contains_key(*key))
-                .cloned()
-                .collect();
-            if !unknown.is_empty() {
-                return Err(LockError::UnknownImages {
+        Refresh::Only(names) => {
+            let declared_keys: Vec<String> = declared.targets.keys().cloned().collect();
+            select::select(names, &declared_keys).map_err(|e| match e {
+                Selection::Unknown(unknown) => LockError::UnknownImages {
                     unknown,
-                    declared: declared.targets.keys().cloned().collect(),
-                });
-            }
-            keys.iter().cloned().collect()
+                    declared: declared_keys.clone(),
+                },
+                Selection::Ambiguous(names) => LockError::AmbiguousImages(names),
+            })?
         }
     };
     let to_resolve: BTreeSet<String> = missing.iter().cloned().chain(selected).collect();
@@ -774,20 +786,20 @@ mod tests {
         let rt = moved_runtime();
         let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY, SOLO]));
 
-        // `caddy:2-alpine` is not a canonical key: the CLI never normalizes.
+        // `nope:1` names no declared image.
         let err = lock(
             &ev,
             &rt,
             &flake(&dir),
             None,
-            &Refresh::Only(vec![CADDY.to_owned(), "caddy:2-alpine".to_owned()]),
+            &Refresh::Only(vec![CADDY.to_owned(), "nope:1".to_owned()]),
             &Null,
         )
         .unwrap_err();
         let LockError::UnknownImages { unknown, declared } = &err else {
             panic!("expected UnknownImages, got {err}");
         };
-        assert_eq!(unknown, &["caddy:2-alpine"]);
+        assert_eq!(unknown, &["nope:1"]);
         assert_eq!(declared, &[SOLO, CADDY]);
         assert!(err.to_string().contains(&format!("  - {CADDY}")));
         assert!(
@@ -1217,7 +1229,7 @@ mod tests {
             &runtime(),
             &flake(&dir),
             None,
-            &Refresh::Only(vec!["caddy:2-alpine".to_owned()]),
+            &Refresh::Only(vec!["nope:1".to_owned()]),
             &Null,
         )
         .unwrap_err();
