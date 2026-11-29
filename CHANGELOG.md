@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 ## [Unreleased]
 
 ### Changed
+- `lock list` draws a tree in the manner of `nix flake show` (image, status and hosts, then one
+  line per platform) instead of a table.
 - The `lock` report uses the vocabulary of `nix flake update` (`• Added/Updated/Removed/Hashed
   image '<key>'`, `<system>: <old> → <new>`). `lock update --dry` is now `--dry-run`; `--dry`
   stays as an alias. A successful `lock` ends with `pin-oci: done in <n>s` on stderr. Errors

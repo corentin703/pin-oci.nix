@@ -421,8 +421,8 @@ fn without_flake_every_host_of_the_flake_goes_into_one_lockfile() {
 
     assert_eq!(fx.bare(&["check"]).status.code(), Some(0));
     let list = stdout(&fx.bare(&["list"]));
-    assert!(list.contains("HOSTS") && list.contains("arm,pc"), "{list}");
-    assert!(list.contains("aarch64-linux sha256:") && list.contains("x86_64-linux sha256:"));
+    assert!(list.contains("(arm, pc)"), "{list}");
+    assert!(list.contains("aarch64-linux: sha256:") && list.contains("x86_64-linux: sha256:"));
 }
 
 #[test]

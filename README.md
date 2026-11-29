@@ -291,14 +291,15 @@ a plain `lock` prunes them.
 ```console
 $ pin-oci lock list
 pin-oci: images for 'aarch64-linux, x86_64-linux' in ./pin-oci.lock
-  STATUS   IMAGE                             HOSTS    DIGEST
-  missing  docker.io/acme/solo:1             pc
-  locked   docker.io/library/caddy:2-alpine  arm,pc   aarch64-linux sha256:7c1e…
-                                                      x86_64-linux sha256:173b26306d711395accaeba8b67afcaad2a085ccb1e6bf26010bfe8c095a5229
-  stale    docker.io/old/thing:3             -        x86_64-linux sha256:0000000000000000000000000000000000000000000000000000000000000000
+├───docker.io/acme/solo:1: missing (pc)
+├───docker.io/library/caddy:2-alpine: locked (arm, pc)
+│   ├───aarch64-linux: sha256:7c1e…
+│   └───x86_64-linux: sha256:173b26306d711395accaeba8b67afcaad2a085ccb1e6bf26010bfe8c095a5229
+└───docker.io/old/thing:3: stale
+    └───x86_64-linux: sha256:0000000000000000000000000000000000000000000000000000000000000000
 ```
 
-Every image that is declared or locked, sorted, with the hosts declaring it and its status for the
+Every image that is declared or locked, sorted, as a tree in the manner of `nix flake show`: the image, its status and the hosts declaring it, then its platforms and digests. The status is relative to the
 **platforms of those hosts**:
 
 | Status | Meaning |

@@ -217,8 +217,8 @@ fn list_shows_locked_missing_and_stale_images_and_exits_0() {
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(stdout.contains(&format!("missing  {OTHER}")), "{stdout}");
-    assert!(stdout.contains(&format!("stale    {KEY}")), "{stdout}");
+    assert!(stdout.contains(&format!("{OTHER}: missing")), "{stdout}");
+    assert!(stdout.contains(&format!("{KEY}: stale")), "{stdout}");
     assert!(stdout.contains(&format!("sha256:{HEX}")), "{stdout}");
     assert_eq!(
         fs::read(fx.flake().join("pin-oci.lock")).unwrap(),

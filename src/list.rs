@@ -90,37 +90,28 @@ impl Listing {
                 self.skipped_note
             );
         }
-        let hosts: Vec<String> = self
-            .entries
-            .iter()
-            .map(|e| match e.hosts.as_slice() {
-                [] => "-".to_owned(),
-                hosts => hosts.join(","),
-            })
-            .collect();
-        let key_width = self.entries.iter().map(|e| e.key.len()).max().unwrap_or(0);
-        let hosts_width = hosts.iter().map(String::len).max().unwrap_or(0);
-        let key_width = key_width.max("IMAGE".len());
-        let hosts_width = hosts_width.max("HOSTS".len());
-        let row = |status: &str, key: &str, hosts: &str, digest: &str| {
-            format!("\n  {status:<7}  {key:<key_width$}  {hosts:<hosts_width$}  {digest}")
-                .trim_end()
-                .to_owned()
-        };
-        let mut lines = row("STATUS", "IMAGE", "HOSTS", "DIGEST");
-        for (e, hosts) in self.entries.iter().zip(&hosts) {
-            let mut digests = e
-                .digests
-                .iter()
-                .map(|(system, digest)| format!("{system} {digest}"));
-            lines += &row(
-                e.status.label(),
-                &e.key,
-                hosts,
-                &digests.next().unwrap_or_default(),
-            );
-            for digest in digests {
-                lines += &row("", "", "", &digest);
+        // A tree, as `nix flake show` draws it: an image per branch, its platforms below.
+        let mut lines = String::new();
+        let last = self.entries.len() - 1;
+        for (i, e) in self.entries.iter().enumerate() {
+            let (branch, indent) = if i == last {
+                ("└───", "    ")
+            } else {
+                ("├───", "│   ")
+            };
+            let hosts = match e.hosts.as_slice() {
+                [] => String::new(),
+                hosts => format!(" ({})", hosts.join(", ")),
+            };
+            lines += &format!("\n{branch}{}: {}{hosts}", e.key, e.status.label());
+            let platforms = e.digests.len();
+            for (j, (system, digest)) in e.digests.iter().enumerate() {
+                let branch = if j + 1 == platforms {
+                    "└───"
+                } else {
+                    "├───"
+                };
+                lines += &format!("\n{indent}{branch}{system}: {digest}");
             }
         }
         format!(
@@ -319,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn message_is_aligned_sorted_and_shows_digests() {
+    fn message_is_a_sorted_tree_with_platforms_under_each_image() {
         let dir = temp_dir("list-message");
         std::fs::write(
             dir.join(LOCKFILE_NAME),
@@ -331,15 +322,41 @@ mod tests {
         let message = list(&ev, &flake(&dir), None).unwrap().message();
         let lines: Vec<&str> = message.lines().collect();
         assert!(lines[0].starts_with("pin-oci: images for 'x86_64-linux' in "));
-        let w = CADDY.len();
-        assert_eq!(
-            lines[1],
-            format!("  STATUS   {:<w$}  HOSTS  DIGEST", "IMAGE")
-        );
-        assert_eq!(lines[2], format!("  missing  {SOLO:<w$}  box"));
-        assert_eq!(
-            lines[3],
-            format!("  locked   {CADDY:<w$}  box    x86_64-linux sha256:{HEX}")
+        assert_eq!(lines[1], format!("├───{SOLO}: missing (box)"));
+        assert_eq!(lines[2], format!("└───{CADDY}: locked (box)"));
+        assert_eq!(lines[3], format!("    └───x86_64-linux: sha256:{HEX}"));
+        assert_eq!(lines.len(), 4);
+    }
+
+    #[test]
+    fn a_branch_that_is_not_the_last_keeps_its_vertical_bar() {
+        let dir = temp_dir("list-bar");
+        std::fs::write(
+            dir.join(LOCKFILE_NAME),
+            lock_json(&[(CADDY, "x86_64-linux", HEX), (SOLO, "x86_64-linux", OTHER)]),
+        )
+        .unwrap();
+        let ev = StubEvaluator::ok(&declared_json(&[CADDY, SOLO]));
+        let message = list(&ev, &flake(&dir), None).unwrap().message();
+        let lines: Vec<&str> = message.lines().collect();
+        assert_eq!(lines[1], format!("├───{SOLO}: locked (box)"));
+        assert_eq!(lines[2], format!("│   └───x86_64-linux: sha256:{OTHER}"));
+        assert_eq!(lines[3], format!("└───{CADDY}: locked (box)"));
+    }
+
+    #[test]
+    fn a_stale_image_has_no_host() {
+        let dir = temp_dir("list-stale-tree");
+        std::fs::write(
+            dir.join(LOCKFILE_NAME),
+            lock_json(&[(OLD, "x86_64-linux", HEX)]),
+        )
+        .unwrap();
+        let ev = StubEvaluator::ok(&declared_json(&[]));
+        let message = list(&ev, &flake(&dir), None).unwrap().message();
+        assert!(
+            message.contains(&format!("└───{OLD}: stale\n")),
+            "{message}"
         );
     }
 
@@ -394,8 +411,7 @@ mod tests {
 
         let message = listing.message();
         assert!(message.contains("images for 'aarch64-linux, x86_64-linux' in "));
-        assert!(message.contains("HOSTS"));
-        assert!(message.contains("arm,pc"));
+        assert!(message.contains("(arm, pc)"), "{message}");
         assert!(message.ends_with("\npin-oci: ignored, pin-oci not enabled: plain"));
     }
 
@@ -415,10 +431,10 @@ mod tests {
         let ev = StubEvaluator::ok(&declared_json(&[]));
 
         let message = list(&ev, &flake(&dir), None).unwrap().message();
-        assert!(message.contains(&format!("aarch64-linux sha256:{OTHER}\n")));
+        assert!(message.contains(&format!("├───aarch64-linux: sha256:{OTHER}\n")));
         assert!(message
             .trim_end()
-            .ends_with(&format!("x86_64-linux sha256:{HEX}")));
+            .ends_with(&format!("└───x86_64-linux: sha256:{HEX}")));
     }
 
     #[test]
