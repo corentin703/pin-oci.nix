@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 ## [Unreleased]
 
 ### Changed
+- `lock` looks images up in the registry up to 4 at a time instead of one after the other. The
+  lockfile and the errors do not depend on the order the lookups finish in.
 - `lock list` draws a tree in the manner of `nix flake show` (image, status and hosts, then one
   line per platform) instead of a table.
 - The `lock` report uses the vocabulary of `nix flake update` (`• Added/Updated/Removed/Hashed

@@ -48,7 +48,7 @@ impl fmt::Display for RegistryError {
 impl std::error::Error for RegistryError {}
 
 /// Boundary around the `skopeo` binary, stubbed in tests.
-pub(crate) trait Runtime {
+pub(crate) trait Runtime: Sync {
     fn skopeo(&self, args: &[&str]) -> Result<String, RegistryError>;
 
     /// SRI hash of the archive `dockerTools.pullImage` would produce for `spec`: this is the
@@ -286,7 +286,11 @@ mod tests {
         let (digest, os, architecture) = image.platform("x86_64-linux").unwrap();
         assert!(digest.starts_with("sha256:173b26306d71"));
         assert_eq!((os, architecture), ("linux", "amd64"));
-        assert_eq!(rt.calls.borrow().len(), 1, "an index needs no second call");
+        assert_eq!(
+            rt.calls.lock().unwrap().len(),
+            1,
+            "an index needs no second call"
+        );
     }
 
     #[test]

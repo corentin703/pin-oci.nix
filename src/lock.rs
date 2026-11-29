@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::lockfile::{Image, Lockfile, LockfileError};
 use crate::nix::{self, Evaluator, NixError};
@@ -295,31 +296,15 @@ fn run(
         }
     };
     let to_resolve: BTreeSet<String> = missing.iter().cloned().chain(selected).collect();
-    let mut resolved = Vec::new();
-    let mut errors = Vec::new();
     for key in &to_resolve {
         reporter.plan(key, 1);
     }
-    for key in to_resolve {
-        reporter.message(&key, "resolving");
-        let target = &declared.targets[&key];
-        let result = registry::resolve(runtime, target).and_then(|image| {
-            // Every platform a declaring host runs on must be in the index.
-            match declared.systems[&key].iter().find(|s| !image.has_system(s)) {
-                None => Ok(image),
-                Some(system) => Err(RegistryError::MissingHostPlatform(system.clone())),
-            }
-        });
+    let mut resolved = Vec::new();
+    let mut errors = Vec::new();
+    for (key, result) in resolve_all(runtime, &declared, to_resolve, reporter) {
         match result {
-            Ok(image) => {
-                reporter.advance(&key);
-                reporter.message(&key, "resolved");
-                resolved.push((key, image));
-            }
-            Err(e) => {
-                reporter.fail(&key, &e.to_string());
-                errors.push((key, e));
-            }
+            Ok(image) => resolved.push((key, image)),
+            Err(e) => errors.push((key, e)),
         }
     }
     if !errors.is_empty() {
@@ -428,6 +413,52 @@ fn run(
     })
 }
 
+/// Registry lookups that run at once. A few, not one per image: a registry answers a burst
+/// with rate limits, and the gain is the waiting, not the count.
+const MAX_PARALLEL: usize = 4;
+
+/// Resolves every key, up to `MAX_PARALLEL` at a time. The result is sorted by key, whatever
+/// the order the lookups finished in, so the lockfile and the errors stay deterministic.
+fn resolve_all(
+    runtime: &dyn Runtime,
+    declared: &nix::Declared,
+    keys: BTreeSet<String>,
+    reporter: &dyn Reporter,
+) -> Vec<(String, Result<Image, RegistryError>)> {
+    let workers = keys.len().min(MAX_PARALLEL);
+    let queue = Mutex::new(keys.into_iter().collect::<VecDeque<String>>());
+    let done = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let Some(key) = queue.lock().unwrap().pop_front() else {
+                    break;
+                };
+                reporter.message(&key, "resolving");
+                let result =
+                    registry::resolve(runtime, &declared.targets[&key]).and_then(|image| {
+                        // Every platform a declaring host runs on must be in the index.
+                        match declared.systems[&key].iter().find(|s| !image.has_system(s)) {
+                            None => Ok(image),
+                            Some(system) => Err(RegistryError::MissingHostPlatform(system.clone())),
+                        }
+                    });
+                match &result {
+                    Ok(_) => {
+                        reporter.advance(&key);
+                        reporter.message(&key, "resolved");
+                    }
+                    Err(e) => reporter.fail(&key, &e.to_string()),
+                }
+                done.lock().unwrap().push((key, result));
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by(|a, b| a.0.cmp(&b.0));
+    done
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,13 +514,13 @@ mod tests {
         let first = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
         assert!(first.written && first.resolved == vec![SOLO, CADDY]);
         let content = std::fs::read_to_string(dir.join(LOCKFILE_NAME)).unwrap();
-        let calls = rt.calls.borrow().len();
+        let calls = rt.calls.lock().unwrap().len();
         assert_eq!(calls, 3);
 
         let second = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
         assert!(!second.written && second.resolved.is_empty());
         assert_eq!(
-            rt.calls.borrow().len(),
+            rt.calls.lock().unwrap().len(),
             calls,
             "no re-resolution of locked images"
         );
@@ -551,7 +582,7 @@ mod tests {
         )
         .unwrap();
         assert!(out.written && out.resolved.is_empty() && out.pruned == vec![SOLO]);
-        assert!(rt.calls.borrow().is_empty());
+        assert!(rt.calls.lock().unwrap().is_empty());
         let content = std::fs::read_to_string(dir.join(LOCKFILE_NAME)).unwrap();
         assert!(content.contains(CADDY) && !content.contains(SOLO));
     }
@@ -589,7 +620,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, LockError::Resolution(_)));
-        assert!(!rt.calls.borrow().is_empty());
+        assert!(!rt.calls.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -758,7 +789,7 @@ mod tests {
         .unwrap();
         assert_eq!(out.updated.len(), 1);
         assert_eq!(
-            *rt.calls.borrow(),
+            *rt.calls.lock().unwrap(),
             [format!("inspect --raw {CADDY_REF}")],
             "solo is not even looked up"
         );
@@ -786,7 +817,7 @@ mod tests {
 
         let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
         assert!(!out.written);
-        assert!(rt.calls.borrow().is_empty());
+        assert!(rt.calls.lock().unwrap().is_empty());
         assert_eq!(digest(&locked(&dir), CADDY, "x86_64-linux"), AMD64);
     }
 
@@ -815,7 +846,7 @@ mod tests {
         assert_eq!(declared, &[SOLO, CADDY]);
         assert!(err.to_string().contains(&format!("  - {CADDY}")));
         assert!(
-            rt.calls.borrow().is_empty(),
+            rt.calls.lock().unwrap().is_empty(),
             "validated before any skopeo call"
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -882,7 +913,7 @@ mod tests {
             ),
             Err(LockError::NoLockfilePath(_))
         ));
-        assert!(rt.calls.borrow().is_empty());
+        assert!(rt.calls.lock().unwrap().is_empty());
     }
 
     fn host_route(ev: StubEvaluator, host: &str, json: &str) -> StubEvaluator {
@@ -920,7 +951,7 @@ mod tests {
 
         let rt = runtime();
         let again = lock(&ev, &rt, ".", Some(&file), &Refresh::Missing, &Null).unwrap();
-        assert!(!again.written && rt.calls.borrow().is_empty());
+        assert!(!again.written && rt.calls.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -1012,7 +1043,7 @@ mod tests {
 
         let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
         assert_eq!(
-            *rt.hash_calls.borrow(),
+            *rt.hash_calls.lock().unwrap(),
             vec![CADDY_AMD64],
             "solo is not pulled"
         );
@@ -1053,7 +1084,7 @@ mod tests {
         let rt = runtime();
         let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
         assert!(!out.written);
-        assert!(rt.hash_calls.borrow().is_empty() && rt.calls.borrow().is_empty());
+        assert!(rt.hash_calls.lock().unwrap().is_empty() && rt.calls.lock().unwrap().is_empty());
         assert_eq!(std::fs::read(dir.join(LOCKFILE_NAME)).unwrap(), before);
     }
 
@@ -1065,7 +1096,10 @@ mod tests {
 
         let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
         assert!(out.written && out.resolved.is_empty());
-        assert!(rt.calls.borrow().is_empty(), "no registry resolution");
+        assert!(
+            rt.calls.lock().unwrap().is_empty(),
+            "no registry resolution"
+        );
         assert_eq!(
             locked(&dir).get(CADDY).unwrap().nix_hash("x86_64-linux"),
             Some(SRI_A)
@@ -1089,14 +1123,14 @@ mod tests {
         // Nothing moved: the stored hash survives and nothing is fetched.
         let rt = runtime();
         let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::All, &Null).unwrap();
-        assert!(!out.written && rt.hash_calls.borrow().is_empty());
+        assert!(!out.written && rt.hash_calls.lock().unwrap().is_empty());
 
         // The tag moved: the old hash is wrong for the new digest.
         let moved = format!("docker.io/library/caddy@{NEW_AMD64}");
         let rt = moved_runtime().hashing(&moved, SRI_B);
         let out = lock(&ev, &rt, &flake(&dir), None, &Refresh::All, &Null).unwrap();
         assert!(out.written);
-        assert_eq!(*rt.hash_calls.borrow(), vec![moved]);
+        assert_eq!(*rt.hash_calls.lock().unwrap(), vec![moved]);
         assert_eq!(
             locked(&dir).get(CADDY).unwrap().nix_hash("x86_64-linux"),
             Some(SRI_B),
@@ -1230,7 +1264,7 @@ mod tests {
         // The stub panics on an unexpected `archive_hash`: none must be asked.
         let rt = runtime();
         let dry = dry_run(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
-        assert!(rt.hash_calls.borrow().is_empty() && dry.hashed.is_empty());
+        assert!(rt.hash_calls.lock().unwrap().is_empty() && dry.hashed.is_empty());
         assert!(!dir.join(LOCKFILE_NAME).exists());
     }
 
@@ -1411,5 +1445,118 @@ mod tests {
             std::fs::read(quiet.join(LOCKFILE_NAME)).unwrap(),
             std::fs::read(shown.join(LOCKFILE_NAME)).unwrap()
         );
+    }
+
+    /// `n` single-platform images, and a runtime that serves them all.
+    fn many(n: usize) -> (Vec<String>, StubRuntime) {
+        let keys: Vec<String> = (0..n).map(|i| format!("docker.io/acme/img{i}:1")).collect();
+        let mut rt = StubRuntime::new();
+        for key in &keys {
+            let reference = format!("docker://{key}");
+            rt = rt
+                .on(&["inspect", "--raw", &reference], SINGLE_RAW)
+                .on(&["inspect", "--no-tags", &reference], SINGLE_INSPECT);
+        }
+        (keys, rt)
+    }
+
+    fn declared_all(keys: &[String]) -> String {
+        declared(
+            "x86_64-linux",
+            &keys.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn images_are_looked_up_at_the_same_time() {
+        let dir = temp_dir("lock-parallel");
+        let ev = StubEvaluator::ok(&declared("x86_64-linux", &[CADDY, SOLO]));
+        // Each lookup waits for the other: only concurrent calls can ever answer.
+        let rt = runtime().overlapping(2);
+        lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
+        assert!(rt.peak.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn no_more_than_the_cap_runs_at_once() {
+        let dir = temp_dir("lock-parallel-cap");
+        let (keys, rt) = many(MAX_PARALLEL * 3);
+        let rt = rt.pausing(std::time::Duration::from_millis(15));
+        let ev = StubEvaluator::ok(&declared_all(&keys));
+        lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
+        let peak = rt.peak.load(std::sync::atomic::Ordering::SeqCst);
+        assert!((2..=MAX_PARALLEL).contains(&peak), "peak {peak}");
+        assert_eq!(rt.calls.lock().unwrap().len(), keys.len() * 2);
+    }
+
+    #[test]
+    fn the_lockfile_does_not_depend_on_which_lookup_finishes_first() {
+        let (keys, _) = many(9);
+        let mut reference: Option<Vec<u8>> = None;
+        for round in 0..5 {
+            let dir = temp_dir(&format!("lock-parallel-bytes-{round}"));
+            let (_, rt) = many(9);
+            let rt = rt.pausing(std::time::Duration::from_millis(2 + round));
+            let ev = StubEvaluator::ok(&declared_all(&keys));
+            lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap();
+            let bytes = std::fs::read(dir.join(LOCKFILE_NAME)).unwrap();
+            assert_eq!(
+                reference.get_or_insert(bytes.clone()),
+                &bytes,
+                "round {round}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_failure_is_reported_in_key_order_and_nothing_is_written() {
+        let dir = temp_dir("lock-parallel-errors");
+        let (mut keys, mut rt) = many(5);
+        for i in ["b", "a", "c"] {
+            let key = format!("docker.io/library/bad-{i}:1");
+            rt = rt.failing(&["inspect", "--raw", &format!("docker://{key}")], "denied");
+            keys.push(key);
+        }
+        let rt = rt.pausing(std::time::Duration::from_millis(3));
+        let ev = StubEvaluator::ok(&declared_all(&keys));
+        let err = lock(&ev, &rt, &flake(&dir), None, &Refresh::Missing, &Null).unwrap_err();
+        let LockError::Resolution(errors) = err else {
+            panic!("expected a resolution error");
+        };
+        let failed: Vec<&str> = errors.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(
+            failed,
+            [
+                "docker.io/library/bad-a:1",
+                "docker.io/library/bad-b:1",
+                "docker.io/library/bad-c:1"
+            ]
+        );
+        assert!(!dir.join(LOCKFILE_NAME).exists());
+    }
+
+    #[test]
+    fn events_of_one_image_stay_ordered_when_images_overlap() {
+        let dir = temp_dir("lock-parallel-events");
+        let (keys, rt) = many(6);
+        let rt = rt.pausing(std::time::Duration::from_millis(3));
+        let ev = StubEvaluator::ok(&declared_all(&keys));
+        let (result, events) = recorded(&ev, &rt, &dir, &Refresh::Missing);
+        result.unwrap();
+        for key in &keys {
+            let at = |event: String| position(&events, &event);
+            let (plan, start) = (
+                at(format!("plan {key} 1")),
+                at(format!("message {key} resolving")),
+            );
+            let (advance, finish) = (
+                at(format!("advance {key}")),
+                events
+                    .iter()
+                    .position(|e| e.starts_with(&format!("finish {key} ")))
+                    .unwrap(),
+            );
+            assert!(plan < start && start < advance && advance < finish, "{key}");
+        }
     }
 }

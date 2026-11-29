@@ -7,7 +7,8 @@ use crate::lockfile::PullSpec;
 use crate::nix::{Evaluator, NixError};
 use crate::progress::Reporter;
 use crate::registry::{RegistryError, Runtime};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 
 pub(crate) fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("pin-oci-{}-{name}", std::process::id()));
@@ -91,11 +92,45 @@ impl Evaluator for StubEvaluator {
 pub(crate) struct StubRuntime {
     responses: HashMap<String, Result<String, String>>,
     /// Joined arguments of every call.
-    pub(crate) calls: RefCell<Vec<String>>,
+    pub(crate) calls: Mutex<Vec<String>>,
     /// `<name>@<digest>` -> archive hash.
     hashes: HashMap<String, Result<String, String>>,
     /// `<name>@<digest>` of every `archive_hash` call.
-    pub(crate) hash_calls: RefCell<Vec<String>>,
+    pub(crate) hash_calls: Mutex<Vec<String>>,
+    /// Calls must overlap before any is answered: proves they run concurrently.
+    gate: Option<Gate>,
+    /// Pause inside each call, to let other calls overlap.
+    pause: Option<std::time::Duration>,
+    in_flight: AtomicUsize,
+    /// Highest number of calls that were running at the same time.
+    pub(crate) peak: AtomicUsize,
+}
+
+/// Blocks each caller until `need` of them are waiting, or fails after a timeout.
+struct Gate {
+    arrived: Mutex<usize>,
+    open: Condvar,
+    need: usize,
+}
+
+impl Gate {
+    fn pass(&self) {
+        let mut arrived = self.arrived.lock().unwrap();
+        *arrived += 1;
+        self.open.notify_all();
+        let (arrived, timeout) = self
+            .open
+            .wait_timeout_while(arrived, std::time::Duration::from_secs(5), |n| {
+                *n < self.need
+            })
+            .unwrap();
+        assert!(
+            !timeout.timed_out(),
+            "only {} call(s) overlapped, {} expected: the calls are sequential",
+            *arrived,
+            self.need
+        );
+    }
 }
 
 impl StubRuntime {
@@ -116,6 +151,21 @@ impl StubRuntime {
 }
 
 impl StubRuntime {
+    /// The calls only complete once `need` of them are in flight together.
+    pub(crate) fn overlapping(mut self, need: usize) -> Self {
+        self.gate = Some(Gate {
+            arrived: Mutex::new(0),
+            open: Condvar::new(),
+            need,
+        });
+        self
+    }
+
+    pub(crate) fn pausing(mut self, pause: std::time::Duration) -> Self {
+        self.pause = Some(pause);
+        self
+    }
+
     pub(crate) fn hashing(mut self, name_digest: &str, hash: &str) -> Self {
         self.hashes
             .insert(name_digest.to_owned(), Ok(hash.to_owned()));
@@ -132,7 +182,7 @@ impl StubRuntime {
 impl Runtime for StubRuntime {
     fn archive_hash(&self, spec: &PullSpec) -> Result<String, RegistryError> {
         let key = format!("{}@{}", spec.name, spec.digest);
-        self.hash_calls.borrow_mut().push(key.clone());
+        self.hash_calls.lock().unwrap().push(key.clone());
         match self.hashes.get(&key) {
             Some(Ok(hash)) => Ok(hash.clone()),
             Some(Err(stderr)) => Err(RegistryError::NixHash(stderr.clone())),
@@ -142,7 +192,16 @@ impl Runtime for StubRuntime {
 
     fn skopeo(&self, args: &[&str]) -> Result<String, RegistryError> {
         let key = args.join(" ");
-        self.calls.borrow_mut().push(key.clone());
+        self.calls.lock().unwrap().push(key.clone());
+        let running = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(running, Ordering::SeqCst);
+        if let Some(gate) = &self.gate {
+            gate.pass();
+        }
+        if let Some(pause) = self.pause {
+            std::thread::sleep(pause);
+        }
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
         match self.responses.get(&key) {
             Some(Ok(stdout)) => Ok(stdout.clone()),
             Some(Err(stderr)) => Err(RegistryError::Failed {
