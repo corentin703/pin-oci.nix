@@ -5,15 +5,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 
 ## [Unreleased]
 
-### Changed
-- `lock` looks images up in the registry up to 4 at a time instead of one after the other. The
-  lockfile and the errors do not depend on the order the lookups finish in.
-- `lock list` draws a tree in the manner of `nix flake show` (image, status and hosts, then one
-  line per platform) instead of a table.
-- The `lock` report uses the vocabulary of `nix flake update` (`• Added/Updated/Removed/Hashed
-  image '<key>'`, `<system>: <old> → <new>`). `lock update --dry` is now `--dry-run`; `--dry`
-  stays as an alias. A successful `lock` ends with `pin-oci: done in <n>s` on stderr. Errors
-  gain an optional `pin-oci: hint:` line.
+## [0.5.0] - 2026-11-29
 
 ### Added
 - Dynamic completion, opt-in: `source <(COMPLETE=bash pin-oci)`. `lock update <TAB>` offers the
@@ -28,6 +20,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
   bar per image (a plain line per image off a terminal). New global flags `-q/--quiet`,
   `-v/--verbose` (prints each `nix` and `skopeo` command) and `--color auto|always|never`. The
   stdout report and the lockfile are unchanged.
+
+### Changed
+- `lock` looks images up in the registry up to 4 at a time instead of one after the other. The
+  lockfile and the errors do not depend on the order the lookups finish in.
+- `lock list` draws a tree in the manner of `nix flake show` (image, status and hosts, then one
+  line per platform) instead of a table.
+- The `lock` report uses the vocabulary of `nix flake update` (`• Added/Updated/Removed/Hashed
+  image '<key>'`, `<system>: <old> → <new>`). `lock update --dry` is now `--dry-run`; `--dry`
+  stays as an alias. A successful `lock` ends with `pin-oci: done in <n>s` on stderr. Errors
+  gain an optional `pin-oci: hint:` line.
+- Dependencies: `indicatif` and `console` (progress display), and the `unstable-dynamic` feature
+  of `clap_complete` (opt-in dynamic completion).
 
 ## [0.4.0] - 2026-11-27
 
