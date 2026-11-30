@@ -183,6 +183,23 @@ Under the hood each container is lowered to
 `<registry>/<repository>@sha256:<digest of your platform>`. The backend is whatever
 `virtualisation.oci-containers.backend` says; pin-oci never starts containers itself.
 
+#### Depending on systemd units
+
+`dependsOnUnits` makes a container's unit wait for, and require, other systemd units (a database
+installed on the host, a mount, a target):
+
+```nix
+virtualisation.pin-oci.containers.app = {
+  image = "ghcr.io/acme/app:1";
+  dependsOnUnits = [ "mysql.service" "postgresql.service" ];
+};
+```
+
+Names are full unit names, suffix included (`mysql` is rejected at evaluation, as in
+`systemd.services.<name>.after`). A unit already implied by `dependsOn` is not repeated. pin-oci
+does not check that the unit exists: if it does not, the container fails to start. In a project
+the option exists on the project (all its services) and on each service (merged).
+
 #### Fetching images into the Nix store (optional)
 
 By default the runtime pulls the image by digest. With `pullImage`, the module instead generates a
@@ -470,6 +487,7 @@ A service accepts the options of a container. What the project does for you:
 | `volumes = [ "grafana_data:/x" ]` | rewritten to `monitoring_grafana_data:/x` |
 | `networks = [ "backend" ]`, `extraOptions = [ "--network=backend" ]` | rewritten to `monitoring-backend` (a suffix like `:alias=db` is kept) |
 | `dependsOn = [ "prometheus" ]` | `After` and `Requires` on `monitoring-prometheus` |
+| `dependsOnUnits = [ "mysql.service" ]` (project or service) | `After` and `Requires` on that systemd unit, see [Depending on systemd units](#depending-on-systemd-units) |
 | `networks.default.enable = true` | every service joins `monitoring-default` |
 | project `monitoring` | target `<backend>-monitoring.target`, grouping all its services |
 

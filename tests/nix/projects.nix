@@ -657,5 +657,169 @@ in
         names = true;
       };
     };
+
+    # ---- dependsOnUnits ----
+    testProjectDependsOnUnitsReachesEveryService = {
+      expr =
+        let
+          c = evalProject {
+            dependsOnUnits = [ "mysql.service" ];
+            services = {
+              a.image = "caddy:2-alpine";
+              b.image = "redis:7";
+            };
+          };
+        in
+        map (u: lib.elem "mysql.service" c.systemd.services.${u}.requires) [
+          "podman-p-a"
+          "podman-p-b"
+        ];
+      expected = [
+        true
+        true
+      ];
+    };
+    testServiceDependsOnUnitsStaysOnItsService = {
+      expr =
+        let
+          c = evalProject {
+            services = {
+              a = {
+                image = "caddy:2-alpine";
+                dependsOnUnits = [ "postgresql.service" ];
+              };
+              b.image = "redis:7";
+            };
+          };
+        in
+        map (u: lib.elem "postgresql.service" c.systemd.services.${u}.after) [
+          "podman-p-a"
+          "podman-p-b"
+        ];
+      expected = [
+        true
+        false
+      ];
+    };
+    testProjectAndServiceDependsOnUnitsAreMergedOnce = {
+      expr =
+        let
+          c = evalProject {
+            dependsOnUnits = [
+              "mysql.service"
+              "postgresql.service"
+            ];
+            services.a = {
+              image = "caddy:2-alpine";
+              dependsOnUnits = [ "mysql.service" ];
+            };
+          };
+          u = c.systemd.services.podman-p-a;
+        in
+        {
+          requires = lib.count (x: x == "mysql.service") u.requires;
+          after = lib.count (x: x == "mysql.service") u.after;
+          other = lib.elem "postgresql.service" u.requires;
+        };
+      expected = {
+        requires = 1;
+        after = 1;
+        other = true;
+      };
+    };
+    testProjectDependsOnUnitsDropsWhatDependsOnImplies = {
+      expr =
+        let
+          c = evalProject {
+            services = {
+              db.image = "caddy:2-alpine";
+              web = {
+                image = "redis:7";
+                dependsOn = [ "db" ];
+                dependsOnUnits = [
+                  "podman-p-db.service"
+                  "mysql.service"
+                ];
+              };
+            };
+          };
+          u = c.systemd.services.podman-p-web;
+        in
+        {
+          dbRequires = lib.count (x: x == "podman-p-db.service") u.requires;
+          dbAfter = lib.count (x: x == "podman-p-db.service") u.after;
+          mysql = lib.count (x: x == "mysql.service") u.requires;
+        };
+      expected = {
+        dbRequires = 1;
+        dbAfter = 1;
+        mysql = 1;
+      };
+    };
+    testProjectDependsOnUnitsFollowsAnExplicitServiceNameOfTheDependency = {
+      expr =
+        let
+          c = evalProject {
+            services = {
+              db = {
+                image = "caddy:2-alpine";
+                serviceName = "custom-db";
+              };
+              web = {
+                image = "redis:7";
+                dependsOn = [ "db" ];
+                dependsOnUnits = [ "custom-db.service" ];
+              };
+            };
+          };
+        in
+        lib.count (x: x == "custom-db.service") c.systemd.services.podman-p-web.requires;
+      expected = 1;
+    };
+    testProjectDependsOnUnitsIsNeverForwardedToOciContainers = {
+      expr =
+        (containers (evalProject {
+          dependsOnUnits = [ "mysql.service" ];
+          services.a = {
+            image = "caddy:2-alpine";
+            dependsOnUnits = [ "postgresql.service" ];
+          };
+        })).p-a
+          ? dependsOnUnits;
+      expected = false;
+    };
+    testDisabledProjectDependsOnUnitsGeneratesNothing = {
+      expr =
+        let
+          c = eval [
+            base
+            {
+              virtualisation.pin-oci.projects.p = {
+                dependsOnUnits = [ "mysql.service" ];
+                services.a.image = "caddy:2-alpine";
+              };
+            }
+          ];
+        in
+        {
+          unit = c.systemd.services ? podman-p-a;
+          containers = containers c;
+        };
+      expected = {
+        unit = false;
+        containers = { };
+      };
+    };
+    testProjectDependsOnUnitsWithoutSuffixIsRejected = {
+      expr =
+        let
+          c = evalProject {
+            dependsOnUnits = [ "mysql" ];
+            services.a.image = "caddy:2-alpine";
+          };
+        in
+        (builtins.tryEval (builtins.deepSeq c.systemd.services.podman-p-a.requires true)).success;
+      expected = false;
+    };
   };
 }

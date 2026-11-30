@@ -5,6 +5,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 
 ## [Unreleased]
 
+### Added
+- `dependsOnUnits` on containers, project services and projects: `After` and `Requires` on
+  systemd units (`mysql.service`), without repeating what `dependsOn` already implies.
+
 ## [0.5.0] - 2026-11-29
 
 ### Added

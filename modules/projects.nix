@@ -2,6 +2,7 @@
   config,
   options,
   lib,
+  utils,
   ...
 }:
 
@@ -17,7 +18,7 @@ let
     renameVolumeEntry
     ;
 
-  serviceModule = import ./container-module.nix { inherit options; };
+  serviceModule = import ./container-module.nix { inherit options utils; };
 
   # A project's user is the default owner of what the project creates; each one can override it.
   userOption =
@@ -113,6 +114,19 @@ let
           description = "Project volumes.";
         };
 
+        dependsOnUnits = lib.mkOption {
+          type = lib.types.listOf utils.systemdUtils.lib.unitNameType;
+          default = [ ];
+          example = [
+            "mysql.service"
+            "postgresql.service"
+          ];
+          description = ''
+            systemd units every service of the project needs, added to the `dependsOnUnits` of
+            each service. Full unit names, suffix included.
+          '';
+        };
+
         services = lib.mkOption {
           type = lib.types.attrsOf (
             lib.types.submodule [
@@ -182,6 +196,7 @@ let
         ++ map (renameNetworkValue renameNetwork) svc.networks;
       volumes = map (renameVolumeEntry renameVolume) svc.volumes;
       extraOptions = renameNetworkOptions renameNetwork svc.extraOptions;
+      dependsOnUnits = lib.unique (pc.dependsOnUnits ++ svc.dependsOnUnits);
       lockFile = pc.followLockFile;
     };
 

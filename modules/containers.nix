@@ -3,6 +3,7 @@
   options,
   lib,
   pkgs,
+  utils,
   ...
 }:
 
@@ -30,7 +31,7 @@ let
   # Short-circuits so that the host's lockFile is only read when a project sets its own.
   hostManaged = c: c.lockFile == null || c.lockFile == cfg.lockFile;
 
-  pinContainerModule = import ./container-module.nix { inherit options; };
+  pinContainerModule = import ./container-module.nix { inherit options utils; };
 
   unpinned = lib.filterAttrs (_: c: !(parseRef c.image).pinned) cfg.containers;
 
@@ -83,6 +84,29 @@ let
     )
   );
 
+  # Units `oci-containers` already orders a container on through `dependsOn`.
+  impliedUnits =
+    c:
+    map (d: "${cfg.containers.${d}.serviceName}.service") (
+      lib.filter (d: cfg.containers ? ${d}) c.dependsOn
+    );
+
+  # Extra units of a container: `dependsOnUnits` minus what `dependsOn` already implies.
+  extraUnits = c: lib.subtractLists (impliedUnits c) (lib.unique c.dependsOnUnits);
+
+  unitDependencies = lib.concatMapAttrs (
+    _: c:
+    let
+      units = extraUnits c;
+    in
+    lib.optionalAttrs (units != [ ]) {
+      ${c.serviceName} = {
+        after = units;
+        requires = units;
+      };
+    }
+  ) cfg.containers;
+
   # Replace the floating tag by the locked digest, or by the image fetched into the store.
   resolveContainer =
     _: containerCfg:
@@ -92,6 +116,7 @@ let
         "_module"
         "pullImage"
         "lockFile"
+        "dependsOnUnits"
       ];
       locked = (lockOf containerCfg).images.${r.key}.arch.${currentSystem};
       name = "${r.registry}/${r.repository}";
@@ -206,6 +231,9 @@ in
           lib.mapAttrs resolveContainer cfg.containers
         else
           { };
+
+      # Only alongside the units `oci-containers` generates, never a bare stub.
+      systemd.services = if missingKeys == [ ] && missingHashKeys == [ ] then unitDependencies else { };
     })
   ];
 }

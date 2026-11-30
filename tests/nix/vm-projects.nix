@@ -33,6 +33,7 @@ pkgs.testers.runNixOSTest {
       volumes.shared_data = { };
       projects.monitoring = {
         enable = true;
+        dependsOnUnits = [ "stub-project.service" ];
         networks.default.enable = true;
         networks.backend.internal = true;
         networks.shared.external = true;
@@ -42,6 +43,7 @@ pkgs.testers.runNixOSTest {
           prometheus = {
             image = "caddy:2-alpine";
             autoStart = false;
+            dependsOnUnits = [ "stub-service.service" ];
             volumes = [
               "prom_data:/prometheus"
               "shared_data:/shared"
@@ -52,9 +54,29 @@ pkgs.testers.runNixOSTest {
             image = "redis:7";
             autoStart = false;
             dependsOn = [ "prometheus" ];
+            # Already implied by dependsOn: must not be repeated.
+            dependsOnUnits = [ "podman-monitoring-prometheus.service" ];
             networks = [ "shared" ];
           };
         };
+      };
+    };
+
+    # Plain systemd units the containers depend on.
+    systemd.services = {
+      stub-project = {
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = "true";
+      };
+      stub-service = {
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = "true";
       };
     };
   };
@@ -131,6 +153,20 @@ pkgs.testers.runNixOSTest {
               assert prometheus in requires(grafana), requires(grafana)
               assert prometheus in after(grafana), after(grafana)
               assert f"{backend}-network-shared.service" in requires(grafana), requires(grafana)
+
+          with subtest(f"{backend}: dependsOnUnits orders the containers on plain systemd units"):
+              prometheus = f"{backend}-monitoring-prometheus.service"
+              grafana = f"{backend}-monitoring-grafana.service"
+              for unit in ["stub-project.service", "stub-service.service"]:
+                  assert unit in requires(prometheus), (unit, requires(prometheus))
+                  assert unit in after(prometheus), (unit, after(prometheus))
+              # The project level reaches every service, the service level only its own.
+              assert "stub-project.service" in requires(grafana), requires(grafana)
+              assert "stub-service.service" not in requires(grafana), requires(grafana)
+              # Implied by dependsOn: listed once, not twice in the unit file.
+              fragment = machine.succeed(f"systemctl cat {grafana}")
+              requires_lines = [l for l in fragment.splitlines() if l.startswith("Requires=")]
+              assert sum(l.count(prometheus) for l in requires_lines) == 1, requires_lines
 
           with subtest(f"{backend}: a service resolves by its bare name on the default network"):
               machine.succeed(f"{backend} load -i ${probe}")
