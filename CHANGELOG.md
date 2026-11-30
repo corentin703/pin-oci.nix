@@ -5,9 +5,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-30
+
 ### Added
 - `dependsOnUnits` on containers, project services and projects: `After` and `Requires` on
-  systemd units (`mysql.service`), without repeating what `dependsOn` already implies.
+  systemd units (`mysql.service`), without repeating what `dependsOn` already implies. Full unit
+  names, suffix included (`mysql` is rejected at evaluation, as in `systemd.services.<name>.after`);
+  nothing is completed or rewritten. A project-level list reaches every service, merged with the
+  service's own. A unit that does not exist is not checked at evaluation: the container then fails
+  to start. Stopping one of these units stops the container (NixOS VM test, podman and docker).
+- Examples: `app-with-database` waits for its secrets unit, the NAS of `multi-platform` waits for
+  its data mount.
 
 ## [0.5.0] - 2026-11-29
 
