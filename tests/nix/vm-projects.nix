@@ -168,6 +168,53 @@ pkgs.testers.runNixOSTest {
               requires_lines = [l for l in fragment.splitlines() if l.startswith("Requires=")]
               assert sum(l.count(prometheus) for l in requires_lines) == 1, requires_lines
 
+          with subtest(f"{backend}: stopping a dependsOnUnits unit stops the container"):
+              prometheus = f"{backend}-monitoring-prometheus.service"
+              container = "monitoring-prometheus"
+              # The pinned image cannot run offline. The unit keeps everything pin-oci and
+              # oci-containers generate (dependencies, networks, volumes, stop command); only
+              # the image of the start script is swapped for the locally loaded probe.
+              machine.succeed(f"{backend} load -i ${probe}")
+              start = machine.succeed(
+                  f"systemctl cat {prometheus} | sed -n 's/^ExecStart=//p'"
+              ).strip()
+              machine.succeed(
+                  f"sed 's#docker.io/library/caddy@sha256:[0-9a-f]\\{{64\\}}#probe:latest#' {start}"
+                  " > /root/start-probe.sh && chmod +x /root/start-probe.sh"
+              )
+              assert "probe:latest" in machine.succeed("cat /root/start-probe.sh")
+              dropin = f"/run/systemd/system/{prometheus}.d"
+              machine.succeed(f"mkdir -p {dropin}")
+              machine.succeed(
+                  f"printf '[Service]\\nExecStart=\\nExecStart=/root/start-probe.sh\\n' > {dropin}/probe.conf"
+              )
+              machine.succeed("systemctl daemon-reload")
+              # Earlier subtests tried to start the pinned image, which cannot be pulled offline.
+              machine.succeed(f"systemctl reset-failed {prometheus}")
+
+              def running():
+                  return machine.succeed(
+                      f"{backend} ps -q --filter name={container}"
+                  ).strip()
+
+              for unit, level in [("stub-service.service", "service"), ("stub-project.service", "project")]:
+                  machine.succeed(f"systemctl start {prometheus}")
+                  # Starting the container unit starts the units it requires.
+                  machine.succeed("systemctl is-active stub-project.service stub-service.service")
+                  machine.wait_until_succeeds(f"{backend} ps -q --filter name={container} | grep .")
+                  assert running(), f"{backend}: container not running"
+                  # Stopping the dependency takes the unit, then the container, down.
+                  machine.succeed(f"systemctl stop {unit}")
+                  machine.fail(f"systemctl is-active {prometheus}")
+                  assert running() == "", f"{backend}: container survived stopping the {level} unit"
+                  # The other dependency is left alone.
+                  other = "stub-project.service" if unit == "stub-service.service" else "stub-service.service"
+                  machine.succeed(f"systemctl is-active {other}")
+                  machine.succeed(f"systemctl start {unit}")
+
+              machine.succeed(f"rm -r {dropin}")
+              machine.succeed("systemctl daemon-reload")
+
           with subtest(f"{backend}: a service resolves by its bare name on the default network"):
               machine.succeed(f"{backend} load -i ${probe}")
               flags = " ".join(f"--network={shlex.quote(n)}" for n in PROMETHEUS_NETWORKS[backend])
