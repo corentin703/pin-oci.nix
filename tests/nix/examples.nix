@@ -140,6 +140,32 @@ in
       expected = [ true ];
     };
 
+    testExampleAppWaitsForTheSecretsUnitOnBothServices = {
+      expr =
+        let
+          c = withLock lockExamples system app;
+          units = u: c.systemd.services.${u};
+          has = u: list: lib.elem "sops-install-secrets.service" (units u).${list};
+        in
+        map (x: has x "requires" && has x "after") [
+          "podman-miniflux-db"
+          "podman-miniflux-app"
+        ];
+      expected = [
+        true
+        true
+      ];
+    };
+    # Falsification: dependsOn is still rendered once, the project-level unit does not replace it.
+    testExampleAppKeepsItsDependsOnOnce = {
+      expr =
+        let
+          u = (withLock lockExamples system app).systemd.services.podman-miniflux-app;
+        in
+        lib.count (x: x == "podman-miniflux-db.service") u.requires;
+      expected = 1;
+    };
+
     # ---- multi-platform: one lockfile, one digest per platform ----
     testExampleMultiPlatformServer = {
       expr = images (withLock lockExamples x86 [ common ]);
@@ -155,6 +181,26 @@ in
       expected = {
         caddy = pinned "library/caddy" arm caddy;
         redis = pinned "library/redis" arm redis;
+      };
+    };
+    testExampleNasRedisWaitsForTheDataMount = {
+      expr =
+        let
+          c = withLock lockExamples arm [
+            common
+            nas
+          ];
+        in
+        {
+          requires = c.systemd.services.podman-redis.requires;
+          after = lib.elem "mnt-data.mount" c.systemd.services.podman-redis.after;
+          # Only the NAS container has a data disk: caddy is untouched.
+          caddy = lib.elem "mnt-data.mount" c.systemd.services.podman-caddy.requires;
+        };
+      expected = {
+        requires = [ "mnt-data.mount" ];
+        after = true;
+        caddy = false;
       };
     };
     testExampleMultiPlatformMissingArchFailsFast = {

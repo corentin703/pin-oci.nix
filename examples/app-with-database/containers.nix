@@ -12,6 +12,12 @@
       enable = true;
       networks.default.enable = true; # services reach each other by name: `db`
 
+      # Both services read /run/secrets: wait for the unit that writes it (sops-nix here; use
+      # the unit of your own secrets tool). Full unit names, suffix included. The unit is not
+      # checked at evaluation: if it does not exist, the containers fail to start.
+      # `dependsOn = [ "db" ]` below is the same thing between two services of the project.
+      dependsOnUnits = [ "sops-install-secrets.service" ];
+
       services = {
         db = {
           image = "postgres:17-alpine";

@@ -6,8 +6,8 @@ Each directory is a flake with a NixOS configuration. The part that concerns pin
 | Example | Shows |
 | --- | --- |
 | [`simple/`](simple) | One container. Also the `nix flake init` template. |
-| [`app-with-database/`](app-with-database) | A project: an app and its PostgreSQL database, with a volume, start order and a restart target. |
-| [`multi-platform/`](multi-platform) | An x86_64 server and an aarch64 NAS sharing one lockfile. |
+| [`app-with-database/`](app-with-database) | A project: an app and its PostgreSQL database, with a volume, start order, a restart target and a systemd unit (the secrets) it waits for. |
+| [`multi-platform/`](multi-platform) | An x86_64 server and an aarch64 NAS sharing one lockfile; the NAS container waits for its data disk (`dependsOnUnits`). |
 | [`rootless/`](rootless) | A project run by one rootless Podman user, with the users declared by you (`users.nix`). Adapted from a production host. |
 | [`rootless-multi/`](rootless-multi) | Several projects, one rootless Podman user each, derived from one table of uids (`oci-lib.nix`) and declared by you (`oci-users.nix`). Adapted from a production host. |
 
