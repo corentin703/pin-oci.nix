@@ -46,10 +46,9 @@ jobs:
           printf '%s\n' "${checks[@]}"
           nix build --print-build-logs --no-link "${checks[@]}" ".#packages.${system}.pin-oci"
 
-  # NixOS VM tests against real podman and docker: need /dev/kvm, so they only run on main
-  # or on demand, never as a PR gate.
+  # NixOS VM tests against real podman and docker: need /dev/kvm. They run on every PR too, so
+  # that a flake.lock or Cargo.lock bump is tried against the runtimes before it is merged.
   vm:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

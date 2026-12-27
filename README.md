@@ -680,9 +680,9 @@ networks, volumes and projects now covers that (see [Rootless Podman](#rootless-
   `env_file`, `deploy`, `secrets`, `container_name`, interpolation (`${VAR}`), service network
   aliases, tmpfs mounts and relative bind mounts are warnings or errors. See
   [Convert a compose file](#9-convert-a-compose-file).
-- **VM tests need KVM.** CI builds every check except the `vm-*` ones on pull requests, on
-  `x86_64-linux` and `aarch64-linux`; the `vm-*` ones run on `x86_64-linux` only, on `main` or on
-  demand, on a runner with KVM enabled.
+- **VM tests need KVM.** CI builds every check except the `vm-*` ones on `x86_64-linux` and
+  `aarch64-linux`; the `vm-*` ones run on `x86_64-linux` only, on a runner with KVM enabled. Both
+  run on pull requests, on `main` and on demand.
 
 ---
 
