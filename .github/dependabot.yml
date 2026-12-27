@@ -7,6 +7,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       minor-and-patch:
         update-types: [minor, patch]
@@ -16,9 +18,13 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
 
   # flake.lock: nixpkgs and the other inputs of the flake.
   - package-ecosystem: nix
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
