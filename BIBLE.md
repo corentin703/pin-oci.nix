@@ -126,7 +126,7 @@ Consumption as a flake input:
 inputs = {
   nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
 
-  pin-oci.url = "github:corentin703/pin-oci.nix";
+  pin-oci.url = "github:corentin703/pin-oci.nix/stable";
 };
 ```
 
@@ -434,3 +434,18 @@ pin-oci.nix/
 ├── flake.nix           # nixosModules.default, overlays.default, packages.pin-oci, devShell, checks
 └── README.md
 ```
+
+---
+
+## 8. Branches and releases
+
+| Ref | Content | Moved by |
+| --- | --- | --- |
+| `main` | development, target of every pull request | merged pull requests |
+| `stable` | the latest release, what users point to (`github:…/pin-oci.nix/stable`) | `.github/workflows/release.yml` only |
+| `vX.Y.Z` | one release, never moved or deleted | the maintainer |
+
+* **A release is a tag on `main`** whose name matches the `version` of `Cargo.toml`.
+* **`stable` only moves forward,** to a tagged commit whose CI run on `main` succeeded. A fix for a release therefore goes through `main`.
+* **The CLI of each release is pinned in the binary cache** (`pin-oci-<tag>-<system>`) before `stable` moves.
+* **Documentation and examples never point users to `main`:** flake inputs use `/stable`, the CI examples a tag.

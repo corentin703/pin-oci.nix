@@ -19,7 +19,7 @@ so you generate it. From the example directory:
 
 ```console
 $ git init && git add .          # a flake only sees files git tracks
-$ nix run github:corentin703/pin-oci.nix -- lock --flake .
+$ nix run github:corentin703/pin-oci.nix/stable -- lock --flake .
 $ git add pin-oci.lock
 $ nix flake check                # or nixos-rebuild --flake .#<host>
 ```

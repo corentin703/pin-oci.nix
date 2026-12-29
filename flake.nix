@@ -21,7 +21,7 @@
     {
       nixosModules.default = import ./modules/default.nix;
 
-      # `nix flake init -t github:corentin703/pin-oci.nix`: the `simple` example, ready to lock.
+      # `nix flake init -t github:corentin703/pin-oci.nix/stable`: the `simple` example, ready to lock.
       templates.default = {
         path = ./examples/simple;
         description = "A NixOS host running one container pinned with pin-oci";
@@ -157,6 +157,7 @@
             version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
           };
           dependabot = import ./tests/nix/dependabot.nix { inherit pkgs; };
+          release = import ./tests/nix/release.nix { inherit pkgs; };
           infra-scripts = import ./tests/nix/infra-scripts.nix {
             inherit pkgs nixpkgs;
             module = self.nixosModules.default;

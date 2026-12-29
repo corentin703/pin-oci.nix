@@ -4,7 +4,7 @@
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     # No `inputs.nixpkgs.follows`, on purpose: it would defeat the binary cache (see the README).
-    pin-oci.url = "github:corentin703/pin-oci.nix";
+    pin-oci.url = "github:corentin703/pin-oci.nix/stable";
   };
 
   outputs =
