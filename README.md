@@ -15,6 +15,8 @@ with the command to run.
 - **No runtime.** pin-oci never starts a container: Podman or Docker, through
   `oci-containers`, still does.
 
+![A floating tag, evaluation refusing to run it unlocked, pin-oci lock writing its digest, then lock update moving it](docs/demo.gif)
+
 > **Status.** All three milestones of [`BIBLE.md`](BIBLE.md) are implemented: the pinning
 > engine (`pin-oci lock` / `pin-oci lock check`), shared networks and volumes, and compose-style
 > projects. The design, the lockfile format and its versioning policy are in
