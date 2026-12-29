@@ -443,9 +443,10 @@ pin-oci.nix/
 | --- | --- | --- |
 | `main` | development, target of every pull request | merged pull requests |
 | `stable` | the latest release, what users point to (`github:…/pin-oci.nix/stable`) | `.github/workflows/release.yml` only |
+| `release-X.Y` | the latest release of one series | `.github/workflows/release.yml` only |
 | `vX.Y.Z` | one release, never moved or deleted | the maintainer |
 
 * **A release is a tag on `main`** whose name matches the `version` of `Cargo.toml`.
-* **`stable` only moves forward,** to a tagged commit whose CI run on `main` succeeded. A fix for a release therefore goes through `main`.
+* **`stable` and `release-X.Y` only move forward,** together, to a tagged commit whose CI run on `main` succeeded. A fix for a release therefore goes through `main`.
 * **The CLI of each release is pinned in the binary cache** (`pin-oci-<tag>-<system>`) before `stable` moves.
 * **Documentation and examples never point users to `main`:** flake inputs use `/stable`, the CI examples a tag.

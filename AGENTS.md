@@ -88,11 +88,17 @@ Never write "complete" / "done" if any BIBLE guarantee touched by the change is 
 | Fail-fast | Unlocked images must fail at evaluation with the exact command to run |
 
 ## BRANCHES AND RELEASES (BIBLE §8)
-- `main` is development: every change lands there through a pull request.
-- `stable` is the latest release. Only `.github/workflows/release.yml` moves it: never commit, push or force-push to it by hand.
+| Name | Form | Content |
+|------|------|---------|
+| Development branch | `main` | every change lands there through a pull request |
+| Stable branch | `stable` | the latest release |
+| Series branch | `release-X.Y` (`release-0.6`) | the latest release of one series |
+| Release tag | `vX.Y.Z` (`v0.6.0`) | one release |
+
+- Only `.github/workflows/release.yml` moves `stable` and `release-X.Y`: never commit, push or force-push to them by hand.
 - Release, only when asked: bump the version (`Cargo.toml`, `Cargo.lock`), date the `CHANGELOG.md` section, move the tag in `examples/ci/`, merge into `main`, then push the tag `vX.Y.Z` of that commit.
 - A published tag is never moved or deleted. A fix is a new version.
-- User-facing flake URLs end in `/stable` or a tag, never bare (checked by `checks.<system>.release`).
+- User-facing flake URLs end in `/stable`, `/release-X.Y` or a tag, never bare (checked by `checks.<system>.release`).
 
 ## TONE
 Direct. Dry. Technical. No chatter. Closure report = commands run + key outputs + BIBLE guarantees verified.
