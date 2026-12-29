@@ -74,7 +74,7 @@ Add the flake as an input:
 ```
 
 `/stable` is the latest release, and `nix flake update` moves you from one release to the next.
-Use `/release-0.6` to stay on one series, or `/v0.6.0` (a tag) on one version. Without a suffix you get `main`, the development
+Use `/v0.6.0` (a tag) or `/release-0.6.0` (its branch) to stay on one version. Without a suffix you get `main`, the development
 branch.
 
 There is no `inputs.nixpkgs.follows`, on purpose. The module takes its options and `pkgs`

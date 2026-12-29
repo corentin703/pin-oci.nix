@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Promotes a release tag to `stable` and to the branch of its series, `release-X.Y` (BIBLE §8). Run from a full checkout of the tag:
+# Promotes a release tag to `stable` and creates its branch, `release-X.Y.Z` (BIBLE §8). Run from a full checkout of the tag:
 #   promote-stable.sh vX.Y.Z
 # Nothing moves unless the tag matches Cargo.toml, its commit is on main with a green CI run, and
-# both branches can be fast-forwarded to it.
+# `stable` can be fast-forwarded to it. A version branch never moves.
 set -euo pipefail
 
 die() {
@@ -20,14 +20,15 @@ version=$(git show "$commit:Cargo.toml" | sed -n 's/^version = "\(.*\)"$/\1/p' |
 git fetch --quiet origin main
 git merge-base --is-ancestor "$commit" origin/main || die "$tag is not on main"
 
-branches=(stable "release-${version%.*}")
-for branch in "${branches[@]}"; do
-  if git ls-remote --exit-code origin "refs/heads/$branch" > /dev/null; then
-    git fetch --quiet origin "refs/heads/$branch"
-    git merge-base --is-ancestor FETCH_HEAD "$commit" \
-      || die "$branch cannot be fast-forwarded to $tag"
-  fi
-done
+if git ls-remote --exit-code origin refs/heads/stable > /dev/null; then
+  git fetch --quiet origin refs/heads/stable
+  git merge-base --is-ancestor FETCH_HEAD "$commit" \
+    || die "stable cannot be fast-forwarded to $tag"
+fi
+
+branch="release-$version"
+existing=$(git ls-remote origin "refs/heads/$branch" | cut -f1)
+[ -z "$existing" ] || [ "$existing" = "$commit" ] || die "$branch already points elsewhere"
 
 run=$(gh run list --workflow ci.yml --branch main --commit "$commit" --limit 1 \
   --json databaseId --jq '.[0].databaseId // empty')
@@ -40,5 +41,5 @@ for system in x86_64-linux aarch64-linux; do
   cachix pin pin-oci "pin-oci-$tag-$system" "$path"
 done
 
-git push --quiet --atomic origin "${branches[@]/#/$commit:refs/heads/}"
-echo "promote-stable: ${branches[*]} now at $tag ($commit)"
+git push --quiet --atomic origin "$commit:refs/heads/stable" "$commit:refs/heads/$branch"
+echo "promote-stable: stable and $branch now at $tag ($commit)"
