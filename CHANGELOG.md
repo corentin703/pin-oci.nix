@@ -5,6 +5,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-29
+
 ### Added
 - A `stable` branch follows the latest release: use `github:corentin703/pin-oci.nix/stable`. A
   release tag moves it (`.github/workflows/release.yml`) once CI has passed, and pins the CLI of
