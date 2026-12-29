@@ -56,7 +56,8 @@ pkgs.runCommand "pin-oci-release"
       git commit -qm "$1"
       git tag "v$1"
     }
-    stable() { git ls-remote origin refs/heads/stable | cut -f1; }
+    head() { git ls-remote origin "refs/heads/$1" | cut -f1; }
+    stable() { head stable; }
     at() { git rev-parse "$1^{commit}"; }
     refused() {
       local why=$1 before
@@ -76,6 +77,7 @@ pkgs.runCommand "pin-oci-release"
     # First release: the branch is created, both CLIs are pinned.
     bash $script v1.0.0
     [ "$(stable)" = "$(at v1.0.0)" ]
+    [ "$(head release-1.0)" = "$(at v1.0.0)" ]
     grep -qx 'pin pin-oci pin-oci-v1.0.0-x86_64-linux /nix/store/fake-.#packages.x86_64-linux.pin-oci.outPath' $PINS
     grep -qx 'pin pin-oci pin-oci-v1.0.0-aarch64-linux /nix/store/fake-.#packages.aarch64-linux.pin-oci.outPath' $PINS
 
@@ -88,6 +90,21 @@ pkgs.runCommand "pin-oci-release"
     FAKE_PIN=1 refused "cachix: pin failed" v1.1.0
     bash $script v1.1.0
     [ "$(stable)" = "$(at v1.1.0)" ]
+    [ "$(head release-1.1)" = "$(at v1.1.0)" ]
+    [ "$(head release-1.0)" = "$(at v1.0.0)" ]
+
+    # A patch release moves its series and `stable` together.
+    release 1.1.1
+    git push -q origin main
+    bash $script v1.1.1
+    [ "$(stable)" = "$(at v1.1.1)" ]
+    [ "$(head release-1.1)" = "$(at v1.1.1)" ]
+
+    # A series branch that diverged blocks the release: `stable` does not move alone.
+    release 1.3.0
+    git push -q origin main
+    git push -q origin "$(git commit-tree -m diverged 'HEAD^{tree}'):refs/heads/release-1.3"
+    refused "release-1.3 cannot be fast-forwarded" v1.3.0
 
     refused "cannot be fast-forwarded" v1.0.0
 

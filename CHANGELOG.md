@@ -9,6 +9,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 - A `stable` branch follows the latest release: use `github:corentin703/pin-oci.nix/stable`. A
   release tag moves it (`.github/workflows/release.yml`) once CI has passed, and pins the CLI of
   that release in the binary cache. Without a suffix, the flake URL still follows `main`.
+- One `release-X.Y` branch per series, from `release-0.1`, moved by the same workflow.
 
 ## [0.6.0] - 2026-11-30
 
