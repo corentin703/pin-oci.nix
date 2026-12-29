@@ -8,7 +8,7 @@
 | [`forgejo-update.yml`](forgejo-update.yml) | Forgejo Actions | same, through the Forgejo API |
 
 Copy a file to your repository's workflows directory (the path is in its first line) and adjust
-`runs-on`. The CLI version in `nix run github:corentin703/pin-oci.nix/v0.7.0` is a release tag:
+`runs-on`. The CLI version in `nix run github:corentin703/pin-oci.nix/release-0.7.0` is a release branch:
 move it when you upgrade.
 
 - **`lock check`** needs no network access to a registry and writes nothing: it fails (exit 1)

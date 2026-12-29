@@ -157,9 +157,9 @@ pkgs.runCommand "pin-oci-release"
     [ "$(yq '[.jobs.cache.strategy.matrix.include[].system] | join(" ")' .github/workflows/release.yml)" \
       = "x86_64-linux aarch64-linux" ]
 
-    # Users are sent to `stable` or to a tag, never to the development branch.
-    if grep -rnE 'github:corentin703/pin-oci\.nix([^/]|$)' README.md BIBLE.md flake.nix examples; then
-      echo "these URLs follow main: add /stable or a tag" >&2
+    # Users are sent to `stable` or to a version branch: never to `main`, never to a tag.
+    if grep -rnE 'github:corentin703/pin-oci\.nix([^/]|$|/v)' README.md BIBLE.md flake.nix examples; then
+      echo "these URLs follow main or a tag: use /stable or /release-X.Y.Z" >&2
       exit 1
     fi
     touch $out

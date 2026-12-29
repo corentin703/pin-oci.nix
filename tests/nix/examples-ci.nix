@@ -21,8 +21,8 @@ pkgs.runCommand "pin-oci-examples-ci"
     cd $src
     for f in *.yml; do
       yq '.jobs' "$f" > /dev/null || { echo "$f is not valid YAML" >&2; exit 1; }
-      grep -q 'nix run github:corentin703/pin-oci.nix/v${version} -- lock ' "$f" \
-        || { echo "$f does not pin the CLI to v${version}" >&2; exit 1; }
+      grep -q 'nix run github:corentin703/pin-oci.nix/release-${version} -- lock ' "$f" \
+        || { echo "$f does not pin the CLI to release-${version}" >&2; exit 1; }
     done
     grep -q -- '-- lock check --flake' github-check.yml
     grep -q -- '-- lock check --flake' forgejo-check.yml

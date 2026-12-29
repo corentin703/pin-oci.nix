@@ -449,4 +449,4 @@ pin-oci.nix/
 * **A release is a tag on `main`** whose name matches the `version` of `Cargo.toml`.
 * **`stable` only moves forward,** and `release-X.Y.Z` is created with it, on a tagged commit whose CI run on `main` succeeded. A fix for a release therefore goes through `main`.
 * **The release workflow builds, pushes and pins the CLI of each release** (`pin-oci-<tag>-<system>`) before `stable` moves. Run by hand with a tag, it provisions that release again, and moves `stable` only when asked to.
-* **Documentation and examples never point users to `main`:** flake inputs use `/stable`, the CI examples a tag.
+* **Documentation and examples never point users to `main`:** flake inputs use `/stable`, and one version is named by its branch, `release-X.Y.Z` (the CI examples do), not by its tag.
