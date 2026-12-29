@@ -35,11 +35,5 @@ run=$(gh run list --workflow ci.yml --branch main --commit "$commit" --limit 1 \
 [ -n "$run" ] || die "no CI run on main for $commit"
 gh run watch "$run" --exit-status > /dev/null || die "CI failed on $commit (run $run)"
 
-# Pinned before `stable` moves: a release is never offered with a CLI the cache may evict.
-for system in x86_64-linux aarch64-linux; do
-  path=$(nix eval --raw ".#packages.$system.pin-oci.outPath")
-  cachix pin pin-oci "pin-oci-$tag-$system" "$path"
-done
-
 git push --quiet --atomic origin "$commit:refs/heads/stable" "$commit:refs/heads/$branch"
 echo "promote-stable: stable and $branch now at $tag ($commit)"

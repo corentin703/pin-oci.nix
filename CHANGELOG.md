@@ -5,6 +5,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 
 ## [Unreleased]
 
+### Changed
+- The release workflow builds and pushes the CLI to the binary cache itself, and can be run by hand
+  to provision an older release again or to finish a failed one.
+
+### Fixed
+- The release of 0.7.0 failed: it pinned a CLI it had not built, and `cachix pin` needs the path in
+  the local store.
+
 ## [0.7.0] - 2026-12-29
 
 ### Added
