@@ -21,10 +21,22 @@ with the command to run.
 > [`BIBLE.md`](BIBLE.md); [Why the agent files](#why-agentsmd-claudemd-and-biblemd) explains
 > the other files at the root.
 
-**Two-minute start.** `nix flake init -t github:corentin703/pin-oci.nix` writes a flake with one
-pinned container; then `git init && git add . && nix run github:corentin703/pin-oci.nix -- lock`
-generates `pin-oci.lock`. More in [`examples/`](examples): a project with a database, and one
-lockfile for an x86_64 server and an aarch64 NAS.
+**Two-minute start.** In an empty directory:
+
+```console
+$ nix flake init -t github:corentin703/pin-oci.nix   # a flake with one container
+$ git init && git add .                              # a flake only sees files git tracks
+$ nix run --accept-flake-config github:corentin703/pin-oci.nix -- lock
+$ git add pin-oci.lock
+$ nix eval --raw .#nixosConfigurations.myhost.config.virtualisation.oci-containers.containers.caddy.image
+docker.io/library/caddy@sha256:…
+```
+
+`--accept-flake-config` lets Nix fetch the CLI from the [binary cache](#binary-cache-optional)
+instead of building it; the Nix daemon only honours it for a
+[trusted user](https://nix.dev/manual/nix/stable/command-ref/conf-file.html#conf-trusted-users).
+More in [`examples/`](examples): a project with a database, and one lockfile for an x86_64 server
+and an aarch64 NAS.
 
 - [User manual](#user-manual)
 - [How it compares](#how-it-compares)
@@ -697,6 +709,10 @@ Not done, listed on purpose:
 
 ## Why AGENTS.md, CLAUDE.md and BIBLE.md
 
+pin-oci is developed with Claude Code, under a written specification ([`BIBLE.md`](BIBLE.md)) and
+with tests for every feature. The author reviews what ships and runs it on their own
+[infrastructure](#in-production).
+
 - [`BIBLE.md`](BIBLE.md) is the specification: principles, lockfile format, milestones. It is
   the reference for how pin-oci behaves.
 - [`AGENTS.md`](AGENTS.md) is the working protocol for AI coding agents on this repository
@@ -764,7 +780,7 @@ registry).
 | Completions | `tests/completions_cli.rs`, `tests/nix/completions.nix` | `pin-oci completions <shell>` for every shell (no `nix`, no `skopeo`, usage errors), and the package ships the bash, zsh and fish scripts, equal to what the packaged binary prints. |
 | Binary cache | `tests/nix/binary-cache.nix` | The flake's `nixConfig`: substituter, public key, key matching its substituter, `extra-*` only (defaults never replaced). |
 | Generated scripts | `tests/nix/infra-scripts.nix` | The network and volume unit scripts executed against a stateful fake backend: idempotence, flags, recreation, failure propagation. |
-| NixOS VM | `tests/nix/vm-infra.nix`, `vm-projects.nix`, `vm-pull-image.nix` | Real `podman` and `docker` in a VM: resources created at boot, flags applied, units idempotent, container units ordered after their resources; for projects, prefixed and external resources, `dependsOn` ordering, and services resolving each other by bare name on the default network. Needs KVM (`system-features = kvm nixos-test`). |
+| NixOS VM | `tests/nix/vm-infra.nix`, `vm-projects.nix`, `vm-rootless.nix`, `vm-pull-image.nix` | Real `podman` and `docker` in a VM: resources created at boot, flags applied, units idempotent, container units ordered after their resources; for projects, prefixed and external resources, `dependsOn` ordering, and services resolving each other by bare name on the default network; rootless Podman resources owned by their user; a `pullImage` container started offline from the store image. Needs KVM (`system-features = kvm nixos-test`). |
 
 Run a single check, for instance:
 
@@ -773,6 +789,7 @@ $ nix build .#checks.x86_64-linux.module-tests -L   # fast, evaluation only
 $ nix build .#checks.x86_64-linux.infra-scripts -L
 $ nix build .#checks.x86_64-linux.vm-infra -L        # boots two VMs, about a minute
 $ nix build .#checks.x86_64-linux.vm-projects -L
+$ nix build .#checks.x86_64-linux.vm-rootless -L
 $ nix build .#checks.x86_64-linux.vm-pull-image -L
 ```
 
