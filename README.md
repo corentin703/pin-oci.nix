@@ -658,7 +658,7 @@ solve neighbouring problems.
 | Tool | What it does | Compared with pin-oci |
 | --- | --- | --- |
 | `dockerTools.pullImage` + `nix-prefetch-docker` | Fetches an image into the Nix store, with a hash you compute and write by hand. | Pins too, but you maintain each `imageDigest` / `sha256` yourself, per platform. pin-oci writes them for you and can still [fetch into the store](#fetching-images-into-the-nix-store-optional) when you want it. |
-| Renovate | Opens PRs that bump versions or digests. | Complementary: it finds updates, it does not give Nix a per-platform digest at evaluation. `pin-oci lock update` can run in the same kind of PR workflow (see [`examples/ci/`](examples/ci)). |
+| Renovate | Opens PRs that bump tags and digests, such as `tag@sha256:…` written in your files. | Enough if pinning is all you need. pin-oci keeps digests out of your code: one lockfile covers every host and platform, `nixHash` is computed for `pullImage`, and an image you forgot to lock fails evaluation with the command to run. `pin-oci lock update` fits the same PR workflow (see [`examples/ci/`](examples/ci)). |
 | npins | Pins sources (git, tarballs) for Nix. | Not for OCI images. |
 | arion | Runs docker-compose services described in Nix. | Overlapping use, different mechanism. arion brings its own runtime: a binary that deploys the compose services. [`virtualisation.pin-oci.projects`](#8-projects) describes the same shape (services, networks, volumes, start order) but is only syntax: it lowers to `virtualisation.oci-containers` and systemd units, with no extra binary on the host: the `pin-oci` CLI only runs where you edit the configuration (it writes `pin-oci.lock`), and the machine that deploys needs only the module and the lockfile. If you used arion to run a few services together, projects may replace it; if you need compose semantics beyond what projects support, it does not. |
 
@@ -671,8 +671,8 @@ repositories (VPS and LXC), 51 containers declared through `virtualisation.pin-o
 Podman and all rootless (`podman.user`), grouped in a few compose-style projects. The four
 lockfiles hold 43 images between them.
 
-Since the first lockfile was committed (mid-October 2026, about six weeks), the lockfiles have
-had 98 commits, most of them from a scheduled `pin-oci lock update` that opens a pull request, is
+In the six weeks after the first lockfile was committed (mid-October 2026), the lockfiles had
+98 commits, most of them from a scheduled `pin-oci lock update` that opens a pull request, is
 validated by CI (`nix flake check`, a build and a deploy dry run) and merged on success: the
 workflow in [`examples/ci/`](examples/ci) is that one, without the author's secrets. Images come
 from public registries and from a private Forgejo registry. One host pulls five images into the
