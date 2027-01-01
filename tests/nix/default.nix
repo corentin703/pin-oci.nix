@@ -363,7 +363,8 @@ let
     // (import ./pull-image.nix helpers).tests
     // (import ./project-lockfile.nix helpers).tests
     // (import ./examples.nix helpers).tests
-    // (import ./rootless.nix helpers).tests;
+    // (import ./rootless.nix helpers).tests
+    // (import ./binary-cache-option.nix helpers).tests;
   failures = lib.debug.runTests allTests;
 in
 pkgs.runCommand "pin-oci-module-tests" { } (

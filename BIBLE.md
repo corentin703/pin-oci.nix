@@ -139,6 +139,8 @@ nixpkgs.overlays = [ inputs.pin-oci.overlays.default ];
 environment.systemPackages = [ pkgs.pin-oci ];
 ```
 
+**Binary cache.** A flake input's `nixConfig` is ignored by Nix, so declaring the input does not declare the cache. `virtualisation.pin-oci.binaryCache.enable` (`modules/binary-cache.nix`, `false` by default: it trusts a third-party key, so the host asks for it) adds the substituter and key of the flake's `nixConfig` to `nix.settings.extra-substituters` / `extra-trusted-public-keys`, never replacing the defaults. The values are read from `flake.nix`, not copied. It is independent of `enable`, and applies once the configuration has been switched to.
+
 `lockFile` has **no default** (a module cannot know the root of the user's flake) and is mandatory when `enable = true`. Use `./pin-oci.lock` when the configuration file sits at the flake root, otherwise `self + "/pin-oci.lock"` (`self` must be passed through `specialArgs`). In a flake, `builtins.pathExists` does not see files untracked by git: after `pin-oci lock`, run `git add pin-oci.lock`.
 
 ```nix
@@ -425,6 +427,7 @@ pin-oci.nix/
 ├── modules/            # the NixOS modules
 │   ├── default.nix     # entry point aggregating the modules
 │   ├── refs.nix        # pure image reference normalization
+│   ├── binary-cache.nix      # opt-in binary cache of the CLI, in nix.settings
 │   ├── containers.nix  # milestone 1: engine, assertions, lowering to oci-containers
 │   ├── container-module.nix  # oci-containers options shared by containers and services, plus pullImage
 │   ├── resources.nix   # pure helpers: names, network / volume references
