@@ -5,6 +5,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follo
 
 ## [Unreleased]
 
+### Added
+- `virtualisation.pin-oci.binaryCache.enable` (`false` by default) declares the binary cache of the
+  CLI and its key in `nix.settings`.
+
 ### Changed
 - The release workflow builds and pushes the CLI to the binary cache itself, and can be run by hand
   to provision an older release again or to finish a failed one.

@@ -84,7 +84,18 @@ from your host configuration, never from the flake's own nixpkgs, so `follows` w
 align anything there. It would only make Nix build the CLI against your nixpkgs, which
 differs from what CI built and defeats the [binary cache](#binary-cache-optional).
 
-The CLI is `pin-oci.packages.<system>.default`. Run it with `nix run github:corentin703/pin-oci.nix/stable -- <args>`
+**Declaring the input does not declare the cache**: Nix ignores the `nixConfig` of a flake input,
+so the CLI is built from source. Either opt in with the module (it trusts the cache's key):
+
+```nix
+virtualisation.pin-oci.binaryCache.enable = true; # false by default
+```
+
+or pass `--accept-flake-config` to a one-off `nix run`, as below. See
+[Binary cache](#binary-cache-optional) for the details and the first rebuild.
+
+The CLI is `pin-oci.packages.<system>.default`. Run it with
+`nix run --accept-flake-config github:corentin703/pin-oci.nix/stable -- <args>`
 or add it to `environment.systemPackages` / your dev shell.
 
 To write `pkgs.pin-oci` instead, opt in to the overlay. Nothing is added to your `pkgs`
@@ -132,8 +143,19 @@ source it at startup rather than saving the script.
 #### Binary cache (optional)
 
 CI builds `pin-oci` and pushes it to a public [Cachix](https://pin-oci.cachix.org) cache.
-Without the cache, Nix builds the CLI from source (Rust toolchain included). Declare it once
-in your NixOS configuration, before the first rebuild that uses the package:
+Without the cache, Nix builds the CLI from source (Rust toolchain included).
+
+With the module imported, one option declares it:
+
+```nix
+virtualisation.pin-oci.binaryCache.enable = true;
+```
+
+It is `false` by default, since it trusts a third-party key, and it works with
+`virtualisation.pin-oci.enable` off. Nix only uses it **once that configuration has been switched
+to**: switch with the option on before adding the package, or the first rebuild builds the CLI.
+
+Without the module, declare it yourself:
 
 ```nix
 {
@@ -157,8 +179,8 @@ Use the `extra-` forms: they add to `cache.nixos.org` instead of replacing it.
 - **One-off, without touching your configuration:**
   `nix run --accept-flake-config github:corentin703/pin-oci.nix/stable -- <args>`. The flake carries the
   cache in its `nixConfig`, and `--accept-flake-config` trusts it for that command only.
-  A flake input's `nixConfig` is ignored when you evaluate your own system, hence the
-  `nix.settings` block above.
+  A flake input's `nixConfig` is ignored when you evaluate your own system, hence the option
+  and the `nix.settings` block above.
 - **Check that it is used:** `nix build github:corentin703/pin-oci.nix/stable --dry-run` lists the paths
   it would fetch (`will be fetched from 'https://pin-oci.cachix.org'`) instead of built.
   If it says `will be built`, the cache is not configured or not trusted, or the revision
@@ -785,6 +807,7 @@ registry).
 | Convert | `src/convert.rs`, `src/render.rs`, `tests/convert_cli.rs`, `tests/nix/convert.nix`, `tests/fixtures/compose/` | Every mapped key and every warning, the errors (interpolation, rewritten numbers, no image, bad names), YAML 1.2 booleans and merge keys, Nix escaping of hostile values; the binary against reference files (compose in, Nix out, byte for byte); and those same reference modules evaluated by the real module, offline. |
 | Completions | `tests/completions_cli.rs`, `tests/nix/completions.nix` | `pin-oci completions <shell>` for every shell (no `nix`, no `skopeo`, usage errors), and the package ships the bash, zsh and fish scripts, equal to what the packaged binary prints. |
 | Binary cache | `tests/nix/binary-cache.nix` | The flake's `nixConfig`: substituter, public key, key matching its substituter, `extra-*` only (defaults never replaced). |
+| Binary cache option | `tests/nix/binary-cache-option.nix` | `binaryCache.enable`: nothing added by default, substituter and key added when on, host caches and defaults kept. |
 | Generated scripts | `tests/nix/infra-scripts.nix` | The network and volume unit scripts executed against a stateful fake backend: idempotence, flags, recreation, failure propagation. |
 | NixOS VM | `tests/nix/vm-infra.nix`, `vm-projects.nix`, `vm-rootless.nix`, `vm-pull-image.nix` | Real `podman` and `docker` in a VM: resources created at boot, flags applied, units idempotent, container units ordered after their resources; for projects, prefixed and external resources, `dependsOn` ordering, and services resolving each other by bare name on the default network; rootless Podman resources owned by their user; a `pullImage` container started offline from the store image. Needs KVM (`system-features = kvm nixos-test`). |
 
